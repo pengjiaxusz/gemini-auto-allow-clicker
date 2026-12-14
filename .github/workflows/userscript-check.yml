@@ -1,0 +1,34 @@
+name: 油猴脚本校验
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  userscript-check:
+    name: userscript-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 校验脚本语法
+        run: |
+          node --check gemini-auto-allow-clicker.user.js
+          node --check scripts/check-js-lang.mjs
+
+      - name: 校验英文代码、中文注释与油猴更新元数据
+        run: node scripts/check-js-lang.mjs
