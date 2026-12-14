@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.17.0
+// @version      2.18.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测与失联标签页留存重连（兼容 Edge 工作区跨机刷新）、以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -371,6 +371,7 @@
     multiAccountStorageKey: '__GEMINI_AUTO_ALLOW_ACCOUNTS_V1__',
     tabFocusStorageKey: '__GEMINI_AUTO_ALLOW_FOCUS_TAB_V1__',
     tabIdSessionKey: '__GEMINI_AUTO_ALLOW_TAB_ID_V1__',
+    tabCreatedAtSessionKey: '__GEMINI_AUTO_ALLOW_TAB_CREATED_AT_V1__',
     tabAliveLockPrefix: '__gemini_auto_allow_tab_alive__:',
     accountHeartbeatIntervalMs: 15 * 1000, // Tab 心跳间隔（15 秒，有 Web Locks 精确兜底无需高频轮询）
     closedTabGraceMs: 3500, // 关页/刷新宽限 3.5 秒（同 Tab 刷新复用 TAB_ID 不闪烁，真正关页 3.5s 内即清除）
@@ -473,8 +474,24 @@
     }
   }
 
+  function loadOrCreateStableTabCreatedAt() {
+    const now = Date.now();
+    if (!IS_TOP) return now;
+    try {
+      const raw = sessionStorage.getItem(CONFIG.tabCreatedAtSessionKey);
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+      sessionStorage.setItem(CONFIG.tabCreatedAtSessionKey, String(now));
+      return now;
+    } catch {
+      return now;
+    }
+  }
+
   let TAB_ID = loadOrCreateStableTabId();
-  const TAB_CREATED_AT = Date.now();
+  let TAB_CREATED_AT = loadOrCreateStableTabCreatedAt();
   let lastTabSnapshotSig = '';
   let tabAliveLockAcquired = false;
   let lastLockReconcileAt = 0;
@@ -560,7 +577,12 @@
 
   function getAppUrl(accountIndex = getAccountIndex(), storedPrefix = '') {
     const prefix = getPrefixForAccount(accountIndex, storedPrefix);
-    return `https://gemini.google.com${prefix}/app`;
+    return `https://gemini.google.com${prefix}/app/`;
+  }
+
+  function openNewChatForAccount(accountIndex = getAccountIndex(), storedPrefix = '') {
+    const url = getAppUrl(accountIndex, storedPrefix);
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   function getUsageGraphqlUrl(accountIndex = getAccountIndex(), storedPrefix = '') {
@@ -922,6 +944,26 @@
     log(`已手动清除账号 #${accountIndex} 的失联标签页记录 (${targetTabId})`);
   }
 
+  function reorderAccountTab(accountIndex, sourceTabId, targetTabId) {
+    if (!IS_TOP || !sourceTabId || !targetTabId || sourceTabId === targetTabId) return;
+    const key = String(accountIndex);
+    const reg = readAccountRegistry();
+    const acc = reg.accounts?.[key];
+    if (!acc || !acc.tabs || !acc.tabs[sourceTabId] || !acc.tabs[targetTabId]) return;
+
+    const currentIds = getActiveTabsForAccount(acc).map((t) => t.tabId);
+    const fromIdx = currentIds.indexOf(sourceTabId);
+    const toIdx = currentIds.indexOf(targetTabId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    currentIds.splice(fromIdx, 1);
+    currentIds.splice(toIdx, 0, sourceTabId);
+    acc.tabOrder = currentIds;
+
+    writeAccountRegistry(reg);
+    updateUsageUI(true);
+  }
+
   function clearAllOfflineTabs() {
     if (!IS_TOP) return;
     const curKey = String(getAccountIndex());
@@ -1241,10 +1283,17 @@
         status: classifyTabRecord(t),
       });
     }
+    const orderArr = Array.isArray(acc?.tabOrder) ? acc.tabOrder : [];
+    const orderMap = new Map();
+    orderArr.forEach((id, idx) => {
+      if (typeof id === 'string' && !orderMap.has(id)) {
+        orderMap.set(id, idx);
+      }
+    });
     list.sort((a, b) => {
-      const oa = a.offline ? 1 : 0;
-      const ob = b.offline ? 1 : 0;
-      if (oa !== ob) return oa - ob;
+      const ia = orderMap.has(a.tabId) ? orderMap.get(a.tabId) : Infinity;
+      const ib = orderMap.has(b.tabId) ? orderMap.get(b.tabId) : Infinity;
+      if (ia !== ib) return ia - ib;
       const ca = Number(a.createdAt) || 0;
       const cb = Number(b.createdAt) || 0;
       if (ca !== cb) return ca - cb;
@@ -1308,12 +1357,25 @@
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
       acc.tabs[TAB_ID] = snap;
-      // 同一对话重新唤醒后，按路径自动认领并移除对应的失联记录
+      // 同一对话重新唤醒后，按路径自动认领并继承原失联条目的位次与首次打开时间
       if (hasTrackableConversationPath(snap)) {
         for (const otherTid of Object.keys(acc.tabs)) {
           if (otherTid === TAB_ID) continue;
           const other = acc.tabs[otherTid];
           if (other?.offline && other.path === snap.path) {
+            if (typeof other.createdAt === 'number' && other.createdAt < TAB_CREATED_AT) {
+              TAB_CREATED_AT = other.createdAt;
+              snap.createdAt = other.createdAt;
+              try {
+                sessionStorage.setItem(CONFIG.tabCreatedAtSessionKey, String(TAB_CREATED_AT));
+              } catch {}
+            }
+            if (Array.isArray(acc.tabOrder)) {
+              const oldPos = acc.tabOrder.indexOf(otherTid);
+              if (oldPos !== -1 && !acc.tabOrder.includes(TAB_ID)) {
+                acc.tabOrder[oldPos] = TAB_ID;
+              }
+            }
             delete acc.tabs[otherTid];
           }
         }
@@ -1701,9 +1763,12 @@
             // 命中重复标签页（浏览器复制了 sessionStorage）：立刻分配全新 TAB_ID 避免冲突
             if (allowRetryOnDuplicate) {
               const freshId = generateFreshTabId();
+              const freshCreatedAt = Date.now();
               TAB_ID = freshId;
+              TAB_CREATED_AT = freshCreatedAt;
               try {
                 sessionStorage.setItem(CONFIG.tabIdSessionKey, freshId);
+                sessionStorage.setItem(CONFIG.tabCreatedAtSessionKey, String(freshCreatedAt));
               } catch {}
               log(`检测到复制标签页，已重新分配独立 TAB_ID: ${freshId}`);
               tryAcquire(freshId, false);
@@ -4921,8 +4986,35 @@
           )
         );
       }
+      const accNewChatBtn = document.createElement('button');
+      accNewChatBtn.type = 'button';
+      accNewChatBtn.textContent = '+';
+      accNewChatBtn.title = `为账号 #${acc.index} 新建对话 (${getAppUrl(acc.index, acc.prefix)})`;
+      Object.assign(accNewChatBtn.style, {
+        width: '20px',
+        height: '20px',
+        padding: '0',
+        borderRadius: '6px',
+        border: 'none',
+        background: 'rgba(56, 189, 248, 0.22)',
+        color: '#bae6fd',
+        fontSize: '13px',
+        fontWeight: '700',
+        lineHeight: '1',
+        cursor: 'pointer',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: '0',
+      });
+      accNewChatBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNewChatForAccount(acc.index, acc.prefix);
+      });
+
       topBar.appendChild(chip5h);
       topBar.appendChild(chipWeek);
+      topBar.appendChild(accNewChatBtn);
       row.appendChild(topBar);
 
       // 展示该账号下每个活跃 Tab 的实时状态（运行中/生成中/已完成/暂停/限额/卡住）
@@ -5065,6 +5157,44 @@
               } else {
                 requestFocusTab(t.tabId);
               }
+            });
+          }
+          // 支持单账号内拖拽对齐浏览器标签栏顺序
+          if (accTabs.length > 1) {
+            tabLine.draggable = true;
+            tabLine.addEventListener('dragstart', (e) => {
+              e.stopPropagation();
+              try {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData(
+                  'text/plain',
+                  JSON.stringify({ accIdx: acc.index, tabId: t.tabId })
+                );
+              } catch {}
+              tabLine.style.opacity = '0.55';
+            });
+            tabLine.addEventListener('dragend', () => {
+              tabLine.style.opacity = '';
+              tabLine.style.outline = '';
+            });
+            tabLine.addEventListener('dragover', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              tabLine.style.outline = '1px solid rgba(56, 189, 248, 0.85)';
+            });
+            tabLine.addEventListener('dragleave', () => {
+              tabLine.style.outline = '';
+            });
+            tabLine.addEventListener('drop', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              tabLine.style.outline = '';
+              try {
+                const payload = JSON.parse(e.dataTransfer.getData('text/plain') || '{}');
+                if (payload.accIdx === acc.index && payload.tabId && payload.tabId !== t.tabId) {
+                  reorderAccountTab(acc.index, payload.tabId, t.tabId);
+                }
+              } catch {}
             });
           }
           tabStrip.appendChild(tabLine);
@@ -5331,7 +5461,36 @@
       setCollapsed(true);
     });
 
+    const newChatBtn = document.createElement('button');
+    newChatBtn.type = 'button';
+    newChatBtn.setAttribute(UI_ATTR, 'new-chat-btn');
+    newChatBtn.textContent = '+ 新对话';
+    newChatBtn.title = '为当前页面账号打开新对话页面 (/app/)';
+    Object.assign(newChatBtn.style, {
+      height: '26px',
+      padding: '0 8px',
+      borderRadius: '7px',
+      border: 'none',
+      color: '#ffffff',
+      fontSize: '11px',
+      fontWeight: '700',
+      background: '#2563eb',
+      cursor: 'pointer',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: '0',
+      whiteSpace: 'nowrap',
+      userSelect: 'none',
+      WebkitTapHighlightColor: 'transparent',
+    });
+    newChatBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openNewChatForAccount(getAccountIndex(), getAccountPrefix());
+    });
+
     headerBar.appendChild(dragTitle);
+    headerBar.appendChild(newChatBtn);
     headerBar.appendChild(collapseBtn);
 
     const baseBtnStyle = {
@@ -5577,6 +5736,7 @@
 
   function registerShortcutsAndMenu() {
     if (IS_TOP && typeof GM_registerMenuCommand === 'function') {
+      GM_registerMenuCommand('新建当前账号对话 (+)', () => openNewChatForAccount());
       GM_registerMenuCommand('展开 / 折叠悬浮面板', () => setCollapsed(!uiLayoutState.collapsed));
       GM_registerMenuCommand('切换当前 Tab Auto Allow 开关', () => setEnabled(!enabled));
       GM_registerMenuCommand('切换当前 Tab Autopilot 自动续跑', () =>
@@ -5814,7 +5974,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.17.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.18.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
