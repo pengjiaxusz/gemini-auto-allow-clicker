@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.18.0
+// @version      2.19.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测与失联标签页留存重连（兼容 Edge 工作区跨机刷新）、以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -451,6 +451,10 @@
     uiPosStorageKey: '__GEMINI_AUTO_ALLOW_UI_POS_V2__',
     dragThresholdPx: 7, // 移动超过 7px 判定为拖拽而非点击
     snapEdgeMarginPx: 8, // 折叠态贴边距离
+    panelDefaultWidthPx: 320, // 桌面端悬浮面板默认宽度（加宽防时间截断）
+    panelMinWidthPx: 260, // 桌面端悬浮面板最小宽度
+    panelMaxWidthPx: 560, // 桌面端悬浮面板最大宽度
+    mobileBreakpointPx: 640, // 窄屏断点：<= 640px 展开时切换为右侧滑出抽屉
   };
 
   const IS_TOP = window.self === window.top;
@@ -577,7 +581,7 @@
 
   function getAppUrl(accountIndex = getAccountIndex(), storedPrefix = '') {
     const prefix = getPrefixForAccount(accountIndex, storedPrefix);
-    return `https://gemini.google.com${prefix}/app/`;
+    return `https://gemini.google.com${prefix}/app`;
   }
 
   function openNewChatForAccount(accountIndex = getAccountIndex(), storedPrefix = '') {
@@ -718,9 +722,15 @@
 
   // UI 引用
   let panelContainer = null;
+  let mobileBackdropEl = null;
   let collapsedPillEl = null;
   let expandedBoxEl = null;
+  let headerBarEl = null;
   let dragTitleEl = null;
+  let newChatBtnEl = null;
+  let collapseBtnEl = null;
+  let resizeLeftHandleEl = null;
+  let resizeRightHandleEl = null;
   let currentFiveHourBtn = null;
   let currentWeeklyBtn = null;
   let toggleBtn = null;
@@ -733,12 +743,14 @@
   let activeHoverAccountIdx = null;
   let selectedDetailAccountIdx = null;
   let isDraggingUI = false;
+  let isResizingUI = false;
   let lastCollapseToggleAt = 0;
   let uiLayoutState = {
     top: 58,
     left: null,
     side: 'right', // 'left' | 'right'
     collapsed: false,
+    width: CONFIG.panelDefaultWidthPx,
   };
 
   let lastStuckDebugKey = '';
@@ -4048,13 +4060,32 @@
     };
   }
 
+  function clampPanelWidth(rawWidth, viewportWidth = getViewportSize().width) {
+    const fallback = CONFIG.panelDefaultWidthPx;
+    const numeric = typeof rawWidth === 'number' && Number.isFinite(rawWidth) ? rawWidth : fallback;
+    const maxAllowed = Math.max(
+      CONFIG.panelMinWidthPx,
+      Math.min(CONFIG.panelMaxWidthPx, viewportWidth - CONFIG.snapEdgeMarginPx * 2)
+    );
+    return Math.round(Math.max(CONFIG.panelMinWidthPx, Math.min(maxAllowed, numeric)));
+  }
+
+  function isMobileViewport() {
+    return getViewportSize().width <= CONFIG.mobileBreakpointPx;
+  }
+
+  function isMobileDrawerActive() {
+    return !uiLayoutState.collapsed && isMobileViewport();
+  }
+
   function loadUILayoutState() {
-    const defaultMobileCollapsed = window.innerWidth <= 640;
+    const defaultMobileCollapsed = window.innerWidth <= CONFIG.mobileBreakpointPx;
     const fallback = {
       top: 58,
       left: null,
       side: 'right',
       collapsed: defaultMobileCollapsed,
+      width: CONFIG.panelDefaultWidthPx,
     };
     try {
       const raw = localStorage.getItem(CONFIG.uiPosStorageKey);
@@ -4066,6 +4097,10 @@
         side: parsed.side === 'left' ? 'left' : 'right',
         collapsed:
           typeof parsed.collapsed === 'boolean' ? parsed.collapsed : defaultMobileCollapsed,
+        width:
+          typeof parsed.width === 'number' && Number.isFinite(parsed.width)
+            ? clampPanelWidth(parsed.width)
+            : CONFIG.panelDefaultWidthPx,
       };
     } catch {
       return fallback;
@@ -4078,6 +4113,93 @@
     } catch {}
   }
 
+  function applyResponsivePanelStyles() {
+    if (!panelContainer || !expandedBoxEl) return;
+    const vp = getViewportSize();
+    const drawerMode = isMobileDrawerActive();
+
+    if (mobileBackdropEl) {
+      mobileBackdropEl.style.display = drawerMode ? 'block' : 'none';
+    }
+
+    if (drawerMode) {
+      // 手机端右侧滑出抽屉：宽 88vw（上限 390px）、全高、更大点击热区
+      const drawerWidth = Math.min(Math.round(vp.width * 0.88), 390);
+      panelContainer.style.top = '0px';
+      panelContainer.style.left = 'auto';
+      panelContainer.style.right = '0px';
+      panelContainer.style.height = `${vp.height}px`;
+
+      Object.assign(expandedBoxEl.style, {
+        width: `${drawerWidth}px`,
+        height: `${vp.height}px`,
+        maxHeight: `${vp.height}px`,
+        borderRadius: '16px 0 0 16px',
+        padding: '12px 12px 20px 12px',
+        gap: '8px',
+        border: '1px solid rgba(255, 255, 255, 0.16)',
+        borderRight: 'none',
+      });
+
+      if (headerBarEl) {
+        headerBarEl.style.minHeight = '34px';
+        headerBarEl.style.cursor = 'default';
+      }
+      if (dragTitleEl) {
+        dragTitleEl.style.fontSize = '13px';
+      }
+      if (newChatBtnEl) {
+        newChatBtnEl.style.height = '32px';
+        newChatBtnEl.style.padding = '0 10px';
+        newChatBtnEl.style.fontSize = '12px';
+      }
+      if (collapseBtnEl) {
+        collapseBtnEl.style.width = '34px';
+        collapseBtnEl.style.height = '32px';
+        collapseBtnEl.style.fontSize = '14px';
+      }
+      if (resizeLeftHandleEl) resizeLeftHandleEl.style.display = 'none';
+      if (resizeRightHandleEl) resizeRightHandleEl.style.display = 'none';
+    } else {
+      // 桌面端悬浮窗：使用用户可调宽度并恢复悬停尺寸
+      const targetWidth = clampPanelWidth(uiLayoutState.width, vp.width);
+      uiLayoutState.width = targetWidth;
+      panelContainer.style.height = 'auto';
+      panelContainer.style.right = 'auto';
+
+      Object.assign(expandedBoxEl.style, {
+        width: `${targetWidth}px`,
+        height: 'auto',
+        maxHeight: `${Math.max(160, vp.height - CONFIG.snapEdgeMarginPx * 2)}px`,
+        borderRadius: '13px',
+        padding: '7px',
+        gap: '6px',
+        border: '1px solid rgba(255, 255, 255, 0.14)',
+      });
+
+      if (headerBarEl) {
+        headerBarEl.style.minHeight = '28px';
+        headerBarEl.style.cursor = 'grab';
+      }
+      if (dragTitleEl) {
+        dragTitleEl.style.fontSize = '11.5px';
+      }
+      if (newChatBtnEl) {
+        newChatBtnEl.style.height = '26px';
+        newChatBtnEl.style.padding = '0 8px';
+        newChatBtnEl.style.fontSize = '11px';
+      }
+      if (collapseBtnEl) {
+        collapseBtnEl.style.width = '28px';
+        collapseBtnEl.style.height = '26px';
+        collapseBtnEl.style.fontSize = '13px';
+      }
+      const showResize = !uiLayoutState.collapsed && vp.width > CONFIG.mobileBreakpointPx;
+      if (resizeLeftHandleEl) resizeLeftHandleEl.style.display = showResize ? 'block' : 'none';
+      if (resizeRightHandleEl) resizeRightHandleEl.style.display = showResize ? 'block' : 'none';
+    }
+  }
+
   function applyCollapsedVisual(isCollapsed) {
     hideTooltip();
     if (isCollapsed) {
@@ -4088,6 +4210,7 @@
       collapsedPillEl.style.display = isCollapsed ? 'flex' : 'none';
       expandedBoxEl.style.display = isCollapsed ? 'none' : 'flex';
     }
+    applyResponsivePanelStyles();
     window.requestAnimationFrame(() => {
       applyUIPosition(isCollapsed);
     });
@@ -4095,24 +4218,28 @@
   }
 
   function syncUILayoutFromStorage() {
-    if (!panelContainer || isDraggingUI) return;
+    if (!panelContainer || isDraggingUI || isResizingUI) return;
     const latest = loadUILayoutState();
     uiLayoutState.top = latest.top;
     uiLayoutState.left = latest.left;
     uiLayoutState.side = latest.side;
     uiLayoutState.collapsed = latest.collapsed;
+    uiLayoutState.width = latest.width;
     applyCollapsedVisual(uiLayoutState.collapsed);
   }
 
   function applyUIPosition(snapToEdge = false) {
     if (!panelContainer) return;
+    applyResponsivePanelStyles();
+    if (isMobileDrawerActive()) {
+      return;
+    }
+
     const vp = getViewportSize();
     const margin = CONFIG.snapEdgeMarginPx;
-    if (expandedBoxEl) {
-      expandedBoxEl.style.maxHeight = `${Math.max(160, vp.height - margin * 2)}px`;
-    }
     const rect = panelContainer.getBoundingClientRect();
-    const w = Math.max(60, Math.round(rect.width || (uiLayoutState.collapsed ? 96 : 226)));
+    const fallbackW = uiLayoutState.collapsed ? 96 : uiLayoutState.width || CONFIG.panelDefaultWidthPx;
+    const w = Math.max(60, Math.round(rect.width || fallbackW));
     const h = Math.max(32, Math.round(rect.height || (uiLayoutState.collapsed ? 34 : 220)));
 
     const clampedTop = Math.max(margin, Math.min(vp.height - h - margin, uiLayoutState.top));
@@ -4986,35 +5113,8 @@
           )
         );
       }
-      const accNewChatBtn = document.createElement('button');
-      accNewChatBtn.type = 'button';
-      accNewChatBtn.textContent = '+';
-      accNewChatBtn.title = `为账号 #${acc.index} 新建对话 (${getAppUrl(acc.index, acc.prefix)})`;
-      Object.assign(accNewChatBtn.style, {
-        width: '20px',
-        height: '20px',
-        padding: '0',
-        borderRadius: '6px',
-        border: 'none',
-        background: 'rgba(56, 189, 248, 0.22)',
-        color: '#bae6fd',
-        fontSize: '13px',
-        fontWeight: '700',
-        lineHeight: '1',
-        cursor: 'pointer',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: '0',
-      });
-      accNewChatBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openNewChatForAccount(acc.index, acc.prefix);
-      });
-
       topBar.appendChild(chip5h);
       topBar.appendChild(chipWeek);
-      topBar.appendChild(accNewChatBtn);
       row.appendChild(topBar);
 
       // 展示该账号下每个活跃 Tab 的实时状态（运行中/生成中/已完成/暂停/限额/卡住）
@@ -5238,6 +5338,7 @@
 
     handleEl.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      if (!onTap && isMobileDrawerActive()) return;
       // 忽略点击在内部按钮上的事件（仅针对展开顶栏）
       if (e.target && e.target !== handleEl && e.target.closest('button') && !onTap) return;
 
@@ -5332,6 +5433,25 @@
 
     uiLayoutState = loadUILayoutState();
 
+    // 手机端侧边抽屉半透明遮罩（点击遮罩立即收起）
+    const backdrop = document.createElement('div');
+    backdrop.setAttribute(UI_ATTR, 'mobile-backdrop');
+    Object.assign(backdrop.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '2147483646',
+      display: 'none',
+      background: 'rgba(2, 6, 23, 0.56)',
+      backdropFilter: 'blur(2px)',
+      WebkitTapHighlightColor: 'transparent',
+    });
+    backdrop.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCollapsed(true);
+    });
+    document.body.appendChild(backdrop);
+    mobileBackdropEl = backdrop;
+
     const container = document.createElement('div');
     container.setAttribute(UI_ATTR, 'container');
     Object.assign(container.style, {
@@ -5389,17 +5509,18 @@
     const expanded = document.createElement('div');
     expanded.setAttribute(UI_ATTR, 'expanded-box');
     Object.assign(expanded.style, {
+      position: 'relative',
       display: uiLayoutState.collapsed ? 'none' : 'flex',
       flexDirection: 'column',
       alignItems: 'stretch',
       gap: '6px',
       padding: '7px',
       borderRadius: '13px',
-      background: 'rgba(18, 19, 24, 0.88)',
+      background: 'rgba(18, 19, 24, 0.9)',
       backdropFilter: 'blur(10px)',
       border: '1px solid rgba(255, 255, 255, 0.14)',
       boxShadow: '0 8px 24px rgba(0, 0, 0, 0.46)',
-      width: 'min(268px, calc(100vw - 16px))',
+      width: `${clampPanelWidth(uiLayoutState.width)}px`,
       maxHeight: 'calc(100dvh - 16px)',
       overflowY: 'auto',
       overscrollBehavior: 'contain',
@@ -5465,7 +5586,7 @@
     newChatBtn.type = 'button';
     newChatBtn.setAttribute(UI_ATTR, 'new-chat-btn');
     newChatBtn.textContent = '+ 新对话';
-    newChatBtn.title = '为当前页面账号打开新对话页面 (/app/)';
+    newChatBtn.title = '为当前页面账号打开新对话页面 (/app)';
     Object.assign(newChatBtn.style, {
       height: '26px',
       padding: '0 8px',
@@ -5681,10 +5802,101 @@
     container.appendChild(expanded);
     document.body.appendChild(container);
 
+    const bindEdgeResize = (handleEl, edgeSide) => {
+      handleEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+        if (isMobileDrawerActive() || uiLayoutState.collapsed) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const pid = e.pointerId;
+        const startX = e.clientX;
+        const rect = panelContainer.getBoundingClientRect();
+        const startW = rect.width;
+        const startLeft = rect.left;
+        const startRight = rect.right;
+        const vp = getViewportSize();
+        const margin = CONFIG.snapEdgeMarginPx;
+        isResizingUI = true;
+        hideTooltip();
+
+        try {
+          handleEl.setPointerCapture(pid);
+        } catch {}
+
+        const onMove = (ev) => {
+          if (ev.pointerId !== pid) return;
+          const dx = ev.clientX - startX;
+          const rawW = edgeSide === 'left' ? startW - dx : startW + dx;
+          let nextW = clampPanelWidth(rawW, vp.width);
+          let nextLeft = startLeft;
+
+          if (edgeSide === 'left') {
+            nextLeft = startRight - nextW;
+            if (nextLeft < margin) {
+              nextLeft = margin;
+              nextW = clampPanelWidth(startRight - margin, vp.width);
+            }
+          } else if (startLeft + nextW > vp.width - margin) {
+            nextW = clampPanelWidth(vp.width - margin - startLeft, vp.width);
+          }
+
+          uiLayoutState.width = Math.round(nextW);
+          uiLayoutState.left = Math.round(nextLeft);
+          expandedBoxEl.style.width = `${uiLayoutState.width}px`;
+          panelContainer.style.left = `${uiLayoutState.left}px`;
+        };
+
+        const onEnd = (ev) => {
+          if (ev.pointerId !== pid) return;
+          try {
+            handleEl.releasePointerCapture(pid);
+          } catch {}
+          isResizingUI = false;
+          handleEl.removeEventListener('pointermove', onMove);
+          handleEl.removeEventListener('pointerup', onEnd);
+          handleEl.removeEventListener('pointercancel', onEnd);
+          applyUIPosition(false);
+          saveUILayoutState();
+        };
+
+        handleEl.addEventListener('pointermove', onMove);
+        handleEl.addEventListener('pointerup', onEnd);
+        handleEl.addEventListener('pointercancel', onEnd);
+      });
+    };
+
+    const createResizeHandle = (edgeSide) => {
+      const handle = document.createElement('div');
+      handle.setAttribute(UI_ATTR, `resize-${edgeSide}`);
+      handle.title = '左右拖拽调整面板宽度';
+      Object.assign(handle.style, {
+        position: 'absolute',
+        top: '12px',
+        bottom: '12px',
+        width: '7px',
+        [edgeSide]: '0px',
+        cursor: 'ew-resize',
+        zIndex: '2',
+        touchAction: 'none',
+      });
+      bindEdgeResize(handle, edgeSide);
+      return handle;
+    };
+
+    const resizeLeft = createResizeHandle('left');
+    const resizeRight = createResizeHandle('right');
+    expanded.appendChild(resizeLeft);
+    expanded.appendChild(resizeRight);
+
     panelContainer = container;
     collapsedPillEl = pill;
     expandedBoxEl = expanded;
+    headerBarEl = headerBar;
     dragTitleEl = dragTitle;
+    newChatBtnEl = newChatBtn;
+    collapseBtnEl = collapseBtn;
+    resizeLeftHandleEl = resizeLeft;
+    resizeRightHandleEl = resizeRight;
     currentFiveHourBtn = cur5hBtn;
     currentWeeklyBtn = curWeekBtn;
     toggleBtn = btn;
@@ -5760,6 +5972,7 @@
           left: null,
           side: 'right',
           collapsed: false,
+          width: CONFIG.panelDefaultWidthPx,
         };
         setCollapsed(false, true);
         applyUIPosition(true);
@@ -5974,7 +6187,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.18.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.19.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
