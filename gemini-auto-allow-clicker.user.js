@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.16.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测、以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
+// @version      2.17.0
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测与失联标签页留存重连（兼容 Edge 工作区跨机刷新）、以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
@@ -355,6 +355,7 @@
       'out of extra usage',
     ],
     chatPathPattern: /^(?:\/u\/\d+)?\/(?:app|gem)(?:\/|$)/i,
+    conversationPathPattern: /^(?:\/u\/\d+)?\/(?:app|gem)\/[^/?#]+/i,
 
     // ===== 刷新频率与跨 Tab 全局节流 =====
     normalRefreshIntervalMs: 10 * 60 * 1000, // 单 Tab 常规自动刷新间隔：10 分钟
@@ -373,6 +374,7 @@
     tabAliveLockPrefix: '__gemini_auto_allow_tab_alive__:',
     accountHeartbeatIntervalMs: 15 * 1000, // Tab 心跳间隔（15 秒，有 Web Locks 精确兜底无需高频轮询）
     closedTabGraceMs: 3500, // 关页/刷新宽限 3.5 秒（同 Tab 刷新复用 TAB_ID 不闪烁，真正关页 3.5s 内即清除）
+    offlineTabRetentionMs: 24 * 60 * 60 * 1000, // 失联对话标签页最长保留 24 小时（兼容 Edge 工作区跨机同步卸载）
     lockReconcileIntervalMs: 5 * 1000, // 前台 Tab 每 5 秒执行一次 0.1ms 级 Web Locks 存活对账
     tabHeartbeatStaleMs: 3 * 60 * 1000, // 仅用于未升级旧版 Tab 的心跳兜底超时（3 分钟）
     accountStaleTtlMs: 12 * 60 * 60 * 1000, // 未触发 pagehide 的账号记录最长保留 12 小时
@@ -854,6 +856,103 @@
     } catch {}
   }
 
+  function hasTrackableConversationPath(tab) {
+    return Boolean(
+      tab &&
+        tab.isChat !== false &&
+        typeof tab.path === 'string' &&
+        CONFIG.conversationPathPattern.test(tab.path)
+    );
+  }
+
+  function shouldRetainAsOffline(tab) {
+    if (!hasTrackableConversationPath(tab)) return false;
+    if (tab.autopilotStatus === 'done') return false;
+    if (tab.enabled === false) return false;
+    return true;
+  }
+
+  function markTabOffline(tab, now = Date.now()) {
+    if (!tab || typeof tab !== 'object') return false;
+    if (tab.offline) return false;
+    tab.offline = true;
+    tab.offlineAt = now;
+    tab.offlineReason =
+      typeof tab.closedAt === 'number'
+        ? '标签页已卸载或关闭'
+        : '后台标签页已休眠或被 Edge 工作区同步卸载';
+    delete tab.closedAt;
+    return true;
+  }
+
+  function isOfflineTabExpired(tab, now = Date.now()) {
+    const since = Number(tab?.offlineAt) || Number(tab?.lastHeartbeatAt) || 0;
+    return since > 0 && now - since > CONFIG.offlineTabRetentionMs;
+  }
+
+  function openOfflineTabUrl(tab, acc) {
+    if (!IS_TOP || !tab) return;
+    const rawPath = typeof tab.path === 'string' ? tab.path.trim() : '';
+    const targetUrl = rawPath.startsWith('/')
+      ? `https://gemini.google.com${rawPath}`
+      : getAppUrl(acc?.index ?? getAccountIndex(), acc?.prefix || '');
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  function dismissOfflineTab(accountIndex, targetTabId) {
+    if (!IS_TOP || !targetTabId) return;
+    const key = String(accountIndex);
+    const curKey = String(getAccountIndex());
+    const reg = readAccountRegistry();
+    const acc = reg.accounts?.[key];
+    if (!acc || !acc.tabs || !acc.tabs[targetTabId]) return;
+
+    delete acc.tabs[targetTabId];
+    missingLockFirstSeenAt.delete(targetTabId);
+
+    if (key !== curKey && Object.keys(acc.tabs).length === 0) {
+      delete reg.accounts[key];
+      if (selectedDetailAccountIdx === accountIndex) {
+        selectedDetailAccountIdx = null;
+      }
+    }
+
+    writeAccountRegistry(reg);
+    updateUsageUI(true);
+    log(`已手动清除账号 #${accountIndex} 的失联标签页记录 (${targetTabId})`);
+  }
+
+  function clearAllOfflineTabs() {
+    if (!IS_TOP) return;
+    const curKey = String(getAccountIndex());
+    const reg = readAccountRegistry();
+    let removed = 0;
+
+    for (const key of Object.keys(reg.accounts || {})) {
+      const acc = reg.accounts[key];
+      if (!acc?.tabs || typeof acc.tabs !== 'object') continue;
+      for (const tid of Object.keys(acc.tabs)) {
+        if (acc.tabs[tid]?.offline) {
+          delete acc.tabs[tid];
+          missingLockFirstSeenAt.delete(tid);
+          removed += 1;
+        }
+      }
+      if (key !== curKey && Object.keys(acc.tabs).length === 0) {
+        delete reg.accounts[key];
+        if (String(selectedDetailAccountIdx) === key) {
+          selectedDetailAccountIdx = null;
+        }
+      }
+    }
+
+    if (removed > 0) {
+      writeAccountRegistry(reg);
+      updateUsageUI(true);
+    }
+    log(`已清理 ${removed} 条已失联标签页记录`);
+  }
+
   function pruneAccountRegistry(reg, now = Date.now()) {
     let changed = false;
     const accounts = reg.accounts || {};
@@ -867,7 +966,6 @@
         continue;
       }
       const tabs = acc.tabs && typeof acc.tabs === 'object' ? acc.tabs : {};
-      let activeTabCount = 0;
       let hadClosedTabs = false;
 
       for (const tid of Object.keys(tabs)) {
@@ -877,32 +975,56 @@
           changed = true;
           continue;
         }
-        if (typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs) {
-          delete tabs[tid];
-          hadClosedTabs = true;
-          changed = true;
+        if (t.offline) {
+          if (isOfflineTabExpired(t, now)) {
+            delete tabs[tid];
+            hadClosedTabs = true;
+            changed = true;
+          }
           continue;
         }
-        if (
+        const closedExpired =
+          typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs;
+        const heartbeatExpired =
           tid !== TAB_ID &&
           typeof t.lastHeartbeatAt === 'number' &&
-          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
-        ) {
-          delete tabs[tid];
-          hadClosedTabs = true;
-          changed = true;
+          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs;
+        if (closedExpired || heartbeatExpired) {
+          if (shouldRetainAsOffline(t)) {
+            markTabOffline(t, now);
+            changed = true;
+          } else {
+            delete tabs[tid];
+            hadClosedTabs = true;
+            changed = true;
+          }
           continue;
         }
-        if (typeof t.closedAt !== 'number') {
-          activeTabCount += 1;
+      }
+
+      // 若同一对话路径已有活跃标签页，自动清理同路径的旧失联记录
+      const activePaths = new Set();
+      for (const t of Object.values(tabs)) {
+        if (t && !t.offline && hasTrackableConversationPath(t)) {
+          activePaths.add(t.path);
+        }
+      }
+      if (activePaths.size > 0) {
+        for (const tid of Object.keys(tabs)) {
+          const t = tabs[tid];
+          if (t && t.offline && activePaths.has(t.path)) {
+            delete tabs[tid];
+            changed = true;
+          }
         }
       }
 
       const remainingTabIds = Object.keys(tabs);
+      const hasOfflineTabs = remainingTabIds.some((tid) => Boolean(tabs[tid]?.offline));
       const lastSeen = Number(acc.lastSeenAt) || Number(acc.updatedAt) || 0;
 
-      // 当前 Tab 所属账号绝不清理；其他账号若已无任何存活 Tab 且曾显式关闭或已过期则清理
-      if (key !== curKey) {
+      // 当前 Tab 所属账号与含失联记录的账号不提前清理；其余账号无存活 Tab 时按原逻辑清理
+      if (key !== curKey && !hasOfflineTabs) {
         const expired = lastSeen > 0 && now - lastSeen > CONFIG.accountStaleTtlMs;
         const allClosed = remainingTabIds.length === 0 && (hadClosedTabs || expired);
         if (allClosed || expired) {
@@ -978,6 +1100,21 @@
         label: '未知状态',
         color: '#cbd5e1',
         bg: 'rgba(100, 116, 139, 0.3)',
+      };
+    }
+    if (tab.offline) {
+      const mins = tab.offlineAt
+        ? Math.max(0, Math.floor((Date.now() - tab.offlineAt) / 60000))
+        : 0;
+      const durText =
+        mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : mins > 0 ? `${mins}m` : '刚刚';
+      return {
+        group: 'offline',
+        icon: '⚡',
+        shortLabel: '失联',
+        label: mins > 0 ? `已失联 (${durText}前)` : '已失联（可能被工作区同步卸载）',
+        color: '#fda4af',
+        bg: 'rgba(225, 29, 72, 0.38)',
       };
     }
     if (tab.autopilotStatus === 'done') {
@@ -1085,22 +1222,29 @@
     const list = [];
     for (const [tid, t] of Object.entries(rawTabs)) {
       if (!t || typeof t !== 'object') continue;
-      if (typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs) continue;
-      if (
-        tid !== TAB_ID &&
-        typeof t.lastHeartbeatAt === 'number' &&
-        now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
-      ) {
-        continue;
+      if (t.offline) {
+        if (isOfflineTabExpired(t, now)) continue;
+      } else {
+        if (typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs) continue;
+        if (
+          tid !== TAB_ID &&
+          typeof t.lastHeartbeatAt === 'number' &&
+          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
+        ) {
+          continue;
+        }
       }
       list.push({
         ...t,
         tabId: tid,
-        isCurrentTab: tid === TAB_ID,
+        isCurrentTab: tid === TAB_ID && !t.offline,
         status: classifyTabRecord(t),
       });
     }
     list.sort((a, b) => {
+      const oa = a.offline ? 1 : 0;
+      const ob = b.offline ? 1 : 0;
+      if (oa !== ob) return oa - ob;
       const ca = Number(a.createdAt) || 0;
       const cb = Number(b.createdAt) || 0;
       if (ca !== cb) return ca - cb;
@@ -1110,7 +1254,7 @@
   }
 
   function summarizeAllTabs(accounts) {
-    const counts = { total: 0, running: 0, done: 0, paused: 0, quota: 0, stuck: 0, limit: 0 };
+    const counts = { total: 0, running: 0, done: 0, paused: 0, quota: 0, stuck: 0, limit: 0, offline: 0 };
     const now = Date.now();
     for (const acc of accounts) {
       const tabs = getActiveTabsForAccount(acc, now);
@@ -1164,6 +1308,16 @@
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
       acc.tabs[TAB_ID] = snap;
+      // 同一对话重新唤醒后，按路径自动认领并移除对应的失联记录
+      if (hasTrackableConversationPath(snap)) {
+        for (const otherTid of Object.keys(acc.tabs)) {
+          if (otherTid === TAB_ID) continue;
+          const other = acc.tabs[otherTid];
+          if (other?.offline && other.path === snap.path) {
+            delete acc.tabs[otherTid];
+          }
+        }
+      }
     }
 
     writeAccountRegistry(reg);
@@ -1621,8 +1775,21 @@
             delete t.closedAt;
             changed = true;
           }
+          if (t.offline) {
+            delete t.offline;
+            delete t.offlineAt;
+            delete t.offlineReason;
+            changed = true;
+          }
+        } else if (t.offline) {
+          missingLockFirstSeenAt.delete(tid);
+          if (isOfflineTabExpired(t, now)) {
+            delete tabs[tid];
+            removedAny = true;
+            changed = true;
+          }
         } else {
-          // 锁已释放：若触发过 pagehide 或连续超过宽限期（防同 Tab 刷新瞬间误删），立即清理
+          // 锁已释放：超过宽限期后，对未完成的对话标签页保留为失联态，避免 Edge 工作区同步卸载导致统计静默消失
           const firstMissing = missingLockFirstSeenAt.get(tid) || now;
           if (!missingLockFirstSeenAt.has(tid)) {
             missingLockFirstSeenAt.set(tid, firstMissing);
@@ -1634,10 +1801,15 @@
             closedElapsed >= CONFIG.closedTabGraceMs ||
             missingElapsed >= CONFIG.closedTabGraceMs
           ) {
-            delete tabs[tid];
             missingLockFirstSeenAt.delete(tid);
-            removedAny = true;
-            changed = true;
+            if (shouldRetainAsOffline(t)) {
+              markTabOffline(t, now);
+              changed = true;
+            } else {
+              delete tabs[tid];
+              removedAny = true;
+              changed = true;
+            }
           }
         }
       }
@@ -3927,7 +4099,8 @@
     };
     const eval5h = evaluateFiveHourBudget(curAcc);
     const evalWeek = evaluateWeeklyBudget(curAcc);
-    const alertFlag = hasCurrentTabAlert();
+    const tabSummary = summarizeAllTabs(accounts);
+    const alertFlag = hasCurrentTabAlert() || tabSummary.offline > 0;
 
     collapsedPillEl.style.background = 'rgba(18, 19, 24, 0.9)';
     collapsedPillEl.style.border = alertFlag
@@ -3984,14 +4157,20 @@
         evalWeek.chipText
       )
     );
-    const tabSummary = summarizeAllTabs(accounts);
-    if (tabSummary.total > 1 || tabSummary.done > 0 || tabSummary.stuck > 0 || tabSummary.quota > 0) {
+    if (
+      tabSummary.total > 1 ||
+      tabSummary.done > 0 ||
+      tabSummary.stuck > 0 ||
+      tabSummary.quota > 0 ||
+      tabSummary.offline > 0
+    ) {
       const miniParts = [];
       if (tabSummary.running > 0) miniParts.push(`▶${tabSummary.running}`);
       if (tabSummary.done > 0) miniParts.push(`✓${tabSummary.done}`);
       if (tabSummary.paused > 0) miniParts.push(`⏸${tabSummary.paused}`);
       if (tabSummary.quota > 0) miniParts.push(`⏳${tabSummary.quota}`);
       if (tabSummary.stuck > 0) miniParts.push(`⚠${tabSummary.stuck}`);
+      if (tabSummary.offline > 0) miniParts.push(`⚡${tabSummary.offline}`);
       if (miniParts.length > 0) {
         collapsedPillEl.appendChild(
           h(
@@ -4242,12 +4421,39 @@
     const accTabs = getActiveTabsForAccount(acc);
     if (accTabs.length > 0) {
       const tabRows = accTabs.map((t, i) => {
+        const isOffline = Boolean(t.offline);
         const ageSec = t.lastHeartbeatAt
           ? Math.max(0, Math.round((Date.now() - t.lastHeartbeatAt) / 1000))
           : null;
-        const slotText = t.isCurrentTab ? '本页' : `T${i + 1}`;
+        const slotText = t.isCurrentTab ? '本页' : isOffline ? '离线' : `T${i + 1}`;
         const apSuffix = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
-        const ageSuffix = ageSec !== null && !t.isCurrentTab ? ` · ${ageSec}s前` : '';
+        const ageSuffix =
+          !isOffline && ageSec !== null && !t.isCurrentTab ? ` · ${ageSec}s前` : '';
+        const dismissBtn =
+          interactive && isOffline
+            ? h(
+                'button',
+                {
+                  padding: '0 4px',
+                  border: 'none',
+                  borderRadius: '4px',
+                  background: 'rgba(239,68,68,0.24)',
+                  color: '#fecaca',
+                  fontSize: '10px',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  flexShrink: '0',
+                },
+                '×',
+                { type: 'button', title: '确认已关闭并移除此失联记录' }
+              )
+            : null;
+        if (dismissBtn) {
+          dismissBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            dismissOfflineTab(acc.index, t.tabId);
+          });
+        }
         const rowEl = h(
           'div',
           {
@@ -4256,7 +4462,8 @@
             gap: '5px',
             padding: '3px 5px',
             borderRadius: '6px',
-            background: 'rgba(255,255,255,0.05)',
+            background: isOffline ? 'rgba(225, 29, 72, 0.16)' : 'rgba(255,255,255,0.05)',
+            border: isOffline ? '1px dashed rgba(251, 113, 133, 0.45)' : 'none',
             fontSize: '10px',
             lineHeight: '1.3',
             cursor: t.isCurrentTab ? 'default' : 'pointer',
@@ -4269,7 +4476,11 @@
                 borderRadius: '4px',
                 fontWeight: '700',
                 fontSize: '9.5px',
-                background: t.isCurrentTab ? '#2563eb' : 'rgba(255,255,255,0.14)',
+                background: t.isCurrentTab
+                  ? '#2563eb'
+                  : isOffline
+                  ? 'rgba(225, 29, 72, 0.45)'
+                  : 'rgba(255,255,255,0.14)',
                 color: '#fff',
                 flexShrink: '0',
               },
@@ -4300,13 +4511,24 @@
               },
               `${t.title || '对话'}${apSuffix}${ageSuffix}`
             ),
+            dismissBtn,
           ],
-          t.isCurrentTab ? null : { title: '点击切换到该标签页' }
+          t.isCurrentTab
+            ? null
+            : {
+                title: isOffline
+                  ? `${t.offlineReason || '标签页已失联'}（点击重新打开该对话）`
+                  : '点击切换到该标签页',
+              }
         );
         if (!t.isCurrentTab) {
           rowEl.addEventListener('click', (e) => {
             e.stopPropagation();
-            requestFocusTab(t.tabId);
+            if (isOffline) {
+              openOfflineTabUrl(t, acc);
+            } else {
+              requestFocusTab(t.tabId);
+            }
           });
         }
         return rowEl;
@@ -4518,6 +4740,7 @@
         { k: 'quota', icon: '⏳', color: '#d8b4fe', bg: 'rgba(124, 58, 237, 0.4)' },
         { k: 'stuck', icon: '⚠', color: '#fdba74', bg: 'rgba(217, 119, 6, 0.42)' },
         { k: 'limit', icon: '⛔', color: '#fca5a5', bg: 'rgba(194, 65, 12, 0.42)' },
+        { k: 'offline', icon: '⚡', color: '#fda4af', bg: 'rgba(225, 29, 72, 0.44)' },
       ];
       const summaryBadges = [];
       for (const b of badgeDefs) {
@@ -4553,7 +4776,12 @@
       const ew = evaluateWeeklyBudget(acc);
       const accTabs = getActiveTabsForAccount(acc, nowForTabs);
       const tabsSig = accTabs
-        .map((t) => `${t.tabId}:${t.status.shortLabel}:${t.title || ''}:${t.autopilotCount || 0}`)
+        .map(
+          (t) =>
+            `${t.tabId}:${t.offline ? 'off' : 'on'}:${t.status.shortLabel}:${t.title || ''}:${
+              t.autopilotCount || 0
+            }`
+        )
         .join(',');
       return [
         acc.index,
@@ -4709,11 +4937,39 @@
         });
 
         accTabs.forEach((t, tabIdx) => {
-          const slotLabel = t.isCurrentTab ? '本页' : `T${tabIdx + 1}`;
+          const isOffline = Boolean(t.offline);
+          const slotLabel = t.isCurrentTab ? '本页' : isOffline ? '离线' : `T${tabIdx + 1}`;
           const apText = t.autopilotCount > 0 ? ` #${t.autopilotCount}` : '';
           const baseTabBg = t.isCurrentTab
             ? 'rgba(37, 99, 235, 0.18)'
+            : isOffline
+            ? 'rgba(225, 29, 72, 0.16)'
             : 'rgba(15, 23, 42, 0.42)';
+          const dismissBtn = isOffline
+            ? h(
+                'button',
+                {
+                  padding: '0 4px',
+                  border: 'none',
+                  borderRadius: '4px',
+                  background: 'rgba(239, 68, 68, 0.26)',
+                  color: '#fecaca',
+                  fontSize: '9.5px',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  flexShrink: '0',
+                  lineHeight: '1.35',
+                },
+                '×',
+                { type: 'button', title: '确认已关闭并移除此失联记录' }
+              )
+            : null;
+          if (dismissBtn) {
+            dismissBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              dismissOfflineTab(acc.index, t.tabId);
+            });
+          }
           const tabLine = h(
             'div',
             {
@@ -4724,6 +4980,7 @@
               padding: '2px 4px',
               borderRadius: '5px',
               background: baseTabBg,
+              border: isOffline ? '1px dashed rgba(251, 113, 133, 0.45)' : 'none',
               cursor: t.isCurrentTab ? 'default' : 'pointer',
               transition: 'background 0.15s ease',
               boxSizing: 'border-box',
@@ -4734,7 +4991,7 @@
                 {
                   fontSize: '9px',
                   fontWeight: '700',
-                  color: t.isCurrentTab ? '#93c5fd' : '#94a3b8',
+                  color: t.isCurrentTab ? '#93c5fd' : isOffline ? '#fda4af' : '#94a3b8',
                   flexShrink: '0',
                   minWidth: '20px',
                 },
@@ -4759,14 +5016,16 @@
                 {
                   flex: '1',
                   fontSize: '9.5px',
-                  color: '#cbd5e1',
+                  color: isOffline ? '#ffe4e6' : '#cbd5e1',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 },
                 `${t.title || '对话'}${apText}`
               ),
-              !t.isCurrentTab
+              isOffline
+                ? dismissBtn
+                : !t.isCurrentTab
                 ? h(
                     'span',
                     {
@@ -4782,20 +5041,30 @@
               title: `[账号 #${acc.index} · ${slotLabel}] ${t.status.label} | ${
                 t.title || '对话'
               }${t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''}${
-                t.isCurrentTab ? '' : '（点击直接切换到该 Tab）'
+                t.isCurrentTab
+                  ? ''
+                  : isOffline
+                  ? '（点击重新打开该对话，点 × 确认已关闭并移除）'
+                  : '（点击直接切换到该 Tab）'
               }`,
             }
           );
           if (!t.isCurrentTab) {
             tabLine.addEventListener('mouseenter', () => {
-              tabLine.style.background = 'rgba(56, 189, 248, 0.24)';
+              tabLine.style.background = isOffline
+                ? 'rgba(225, 29, 72, 0.28)'
+                : 'rgba(56, 189, 248, 0.24)';
             });
             tabLine.addEventListener('mouseleave', () => {
               tabLine.style.background = baseTabBg;
             });
             tabLine.addEventListener('click', (e) => {
               e.stopPropagation();
-              requestFocusTab(t.tabId);
+              if (isOffline) {
+                openOfflineTabUrl(t, acc);
+              } else {
+                requestFocusTab(t.tabId);
+              }
             });
           }
           tabStrip.appendChild(tabLine);
@@ -5317,6 +5586,7 @@
         resetAutopilotState('菜单手动重置')
       );
       GM_registerMenuCommand('手动刷新所有已打开账号额度', () => refreshUsage(true, true));
+      GM_registerMenuCommand('清除所有已失联标签页记录', () => clearAllOfflineTabs());
       GM_registerMenuCommand('清空列表中的其他账号记录', () => clearOtherAccountsFromRegistry());
       GM_registerMenuCommand('打开当前账号用量页面 (Usage)', () => {
         window.open(getUsageUrl(), '_blank', 'noopener,noreferrer');
@@ -5544,7 +5814,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.16.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.17.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
