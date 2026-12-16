@@ -34,4 +34,4 @@ jobs:
         run: node scripts/check-js-lang.mjs
 
       - name: 运行标签页留存与节能策略自动化测试
-        run: node --test tests/tab-retention.test.mjs
+        run: node --test tests/*.test.mjs
