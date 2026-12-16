@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.19.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测与失联标签页留存重连（兼容 Edge 工作区跨机刷新）、以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
+// @version      2.20.0
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测、静默极简悬浮面板以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
@@ -355,7 +355,6 @@
       'out of extra usage',
     ],
     chatPathPattern: /^(?:\/u\/\d+)?\/(?:app|gem)(?:\/|$)/i,
-    conversationPathPattern: /^(?:\/u\/\d+)?\/(?:app|gem)\/[^/?#]+/i,
 
     // ===== 刷新频率与跨 Tab 全局节流 =====
     normalRefreshIntervalMs: 10 * 60 * 1000, // 单 Tab 常规自动刷新间隔：10 分钟
@@ -375,7 +374,6 @@
     tabAliveLockPrefix: '__gemini_auto_allow_tab_alive__:',
     accountHeartbeatIntervalMs: 15 * 1000, // Tab 心跳间隔（15 秒，有 Web Locks 精确兜底无需高频轮询）
     closedTabGraceMs: 3500, // 关页/刷新宽限 3.5 秒（同 Tab 刷新复用 TAB_ID 不闪烁，真正关页 3.5s 内即清除）
-    offlineTabRetentionMs: 24 * 60 * 60 * 1000, // 失联对话标签页最长保留 24 小时（兼容 Edge 工作区跨机同步卸载）
     lockReconcileIntervalMs: 5 * 1000, // 前台 Tab 每 5 秒执行一次 0.1ms 级 Web Locks 存活对账
     tabHeartbeatStaleMs: 3 * 60 * 1000, // 仅用于未升级旧版 Tab 的心跳兜底超时（3 分钟）
     accountStaleTtlMs: 12 * 60 * 60 * 1000, // 未触发 pagehide 的账号记录最长保留 12 小时
@@ -728,17 +726,19 @@
   let headerBarEl = null;
   let dragTitleEl = null;
   let newChatBtnEl = null;
+  let refreshAllBtnEl = null;
   let collapseBtnEl = null;
   let resizeLeftHandleEl = null;
   let resizeRightHandleEl = null;
-  let currentFiveHourBtn = null;
-  let currentWeeklyBtn = null;
   let toggleBtn = null;
+  let toggleMetaEl = null;
+  let toggleSwitchEl = null;
   let autopilotBtn = null;
+  let autopilotMetaEl = null;
+  let autopilotSwitchEl = null;
   let accountsHeaderEl = null;
-  let sortBarEl = null;
+  let sortCycleBtnEl = null;
   let accountsListEl = null;
-  let detailDrawerEl = null;
   let tooltipEl = null;
   let activeHoverAccountIdx = null;
   let selectedDetailAccountIdx = null;
@@ -890,72 +890,6 @@
     } catch {}
   }
 
-  function hasTrackableConversationPath(tab) {
-    return Boolean(
-      tab &&
-        tab.isChat !== false &&
-        typeof tab.path === 'string' &&
-        CONFIG.conversationPathPattern.test(tab.path)
-    );
-  }
-
-  function shouldRetainAsOffline(tab) {
-    if (!hasTrackableConversationPath(tab)) return false;
-    if (tab.autopilotStatus === 'done') return false;
-    if (tab.enabled === false) return false;
-    return true;
-  }
-
-  function markTabOffline(tab, now = Date.now()) {
-    if (!tab || typeof tab !== 'object') return false;
-    if (tab.offline) return false;
-    tab.offline = true;
-    tab.offlineAt = now;
-    tab.offlineReason =
-      typeof tab.closedAt === 'number'
-        ? '标签页已卸载或关闭'
-        : '后台标签页已休眠或被 Edge 工作区同步卸载';
-    delete tab.closedAt;
-    return true;
-  }
-
-  function isOfflineTabExpired(tab, now = Date.now()) {
-    const since = Number(tab?.offlineAt) || Number(tab?.lastHeartbeatAt) || 0;
-    return since > 0 && now - since > CONFIG.offlineTabRetentionMs;
-  }
-
-  function openOfflineTabUrl(tab, acc) {
-    if (!IS_TOP || !tab) return;
-    const rawPath = typeof tab.path === 'string' ? tab.path.trim() : '';
-    const targetUrl = rawPath.startsWith('/')
-      ? `https://gemini.google.com${rawPath}`
-      : getAppUrl(acc?.index ?? getAccountIndex(), acc?.prefix || '');
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
-  }
-
-  function dismissOfflineTab(accountIndex, targetTabId) {
-    if (!IS_TOP || !targetTabId) return;
-    const key = String(accountIndex);
-    const curKey = String(getAccountIndex());
-    const reg = readAccountRegistry();
-    const acc = reg.accounts?.[key];
-    if (!acc || !acc.tabs || !acc.tabs[targetTabId]) return;
-
-    delete acc.tabs[targetTabId];
-    missingLockFirstSeenAt.delete(targetTabId);
-
-    if (key !== curKey && Object.keys(acc.tabs).length === 0) {
-      delete reg.accounts[key];
-      if (selectedDetailAccountIdx === accountIndex) {
-        selectedDetailAccountIdx = null;
-      }
-    }
-
-    writeAccountRegistry(reg);
-    updateUsageUI(true);
-    log(`已手动清除账号 #${accountIndex} 的失联标签页记录 (${targetTabId})`);
-  }
-
   function reorderAccountTab(accountIndex, sourceTabId, targetTabId) {
     if (!IS_TOP || !sourceTabId || !targetTabId || sourceTabId === targetTabId) return;
     const key = String(accountIndex);
@@ -974,37 +908,6 @@
 
     writeAccountRegistry(reg);
     updateUsageUI(true);
-  }
-
-  function clearAllOfflineTabs() {
-    if (!IS_TOP) return;
-    const curKey = String(getAccountIndex());
-    const reg = readAccountRegistry();
-    let removed = 0;
-
-    for (const key of Object.keys(reg.accounts || {})) {
-      const acc = reg.accounts[key];
-      if (!acc?.tabs || typeof acc.tabs !== 'object') continue;
-      for (const tid of Object.keys(acc.tabs)) {
-        if (acc.tabs[tid]?.offline) {
-          delete acc.tabs[tid];
-          missingLockFirstSeenAt.delete(tid);
-          removed += 1;
-        }
-      }
-      if (key !== curKey && Object.keys(acc.tabs).length === 0) {
-        delete reg.accounts[key];
-        if (String(selectedDetailAccountIdx) === key) {
-          selectedDetailAccountIdx = null;
-        }
-      }
-    }
-
-    if (removed > 0) {
-      writeAccountRegistry(reg);
-      updateUsageUI(true);
-    }
-    log(`已清理 ${removed} 条已失联标签页记录`);
   }
 
   function pruneAccountRegistry(reg, now = Date.now()) {
@@ -1029,12 +932,11 @@
           changed = true;
           continue;
         }
+        // 清理旧版本遗留的已关闭标签页标记
         if (t.offline) {
-          if (isOfflineTabExpired(t, now)) {
-            delete tabs[tid];
-            hadClosedTabs = true;
-            changed = true;
-          }
+          delete tabs[tid];
+          hadClosedTabs = true;
+          changed = true;
           continue;
         }
         const closedExpired =
@@ -1044,41 +946,18 @@
           typeof t.lastHeartbeatAt === 'number' &&
           now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs;
         if (closedExpired || heartbeatExpired) {
-          if (shouldRetainAsOffline(t)) {
-            markTabOffline(t, now);
-            changed = true;
-          } else {
-            delete tabs[tid];
-            hadClosedTabs = true;
-            changed = true;
-          }
+          delete tabs[tid];
+          hadClosedTabs = true;
+          changed = true;
           continue;
         }
       }
 
-      // 若同一对话路径已有活跃标签页，自动清理同路径的旧失联记录
-      const activePaths = new Set();
-      for (const t of Object.values(tabs)) {
-        if (t && !t.offline && hasTrackableConversationPath(t)) {
-          activePaths.add(t.path);
-        }
-      }
-      if (activePaths.size > 0) {
-        for (const tid of Object.keys(tabs)) {
-          const t = tabs[tid];
-          if (t && t.offline && activePaths.has(t.path)) {
-            delete tabs[tid];
-            changed = true;
-          }
-        }
-      }
-
       const remainingTabIds = Object.keys(tabs);
-      const hasOfflineTabs = remainingTabIds.some((tid) => Boolean(tabs[tid]?.offline));
       const lastSeen = Number(acc.lastSeenAt) || Number(acc.updatedAt) || 0;
 
-      // 当前 Tab 所属账号与含失联记录的账号不提前清理；其余账号无存活 Tab 时按原逻辑清理
-      if (key !== curKey && !hasOfflineTabs) {
+      // 当前 Tab 所属账号不提前清理；其余账号无存活 Tab 时立即清理
+      if (key !== curKey) {
         const expired = lastSeen > 0 && now - lastSeen > CONFIG.accountStaleTtlMs;
         const allClosed = remainingTabIds.length === 0 && (hadClosedTabs || expired);
         if (allClosed || expired) {
@@ -1154,21 +1033,6 @@
         label: '未知状态',
         color: '#cbd5e1',
         bg: 'rgba(100, 116, 139, 0.3)',
-      };
-    }
-    if (tab.offline) {
-      const mins = tab.offlineAt
-        ? Math.max(0, Math.floor((Date.now() - tab.offlineAt) / 60000))
-        : 0;
-      const durText =
-        mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : mins > 0 ? `${mins}m` : '刚刚';
-      return {
-        group: 'offline',
-        icon: '⚡',
-        shortLabel: '失联',
-        label: mins > 0 ? `已失联 (${durText}前)` : '已失联（可能被工作区同步卸载）',
-        color: '#fda4af',
-        bg: 'rgba(225, 29, 72, 0.38)',
       };
     }
     if (tab.autopilotStatus === 'done') {
@@ -1276,22 +1140,19 @@
     const list = [];
     for (const [tid, t] of Object.entries(rawTabs)) {
       if (!t || typeof t !== 'object') continue;
-      if (t.offline) {
-        if (isOfflineTabExpired(t, now)) continue;
-      } else {
-        if (typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs) continue;
-        if (
-          tid !== TAB_ID &&
-          typeof t.lastHeartbeatAt === 'number' &&
-          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
-        ) {
-          continue;
-        }
+      if (t.offline) continue;
+      if (typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs) continue;
+      if (
+        tid !== TAB_ID &&
+        typeof t.lastHeartbeatAt === 'number' &&
+        now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
+      ) {
+        continue;
       }
       list.push({
         ...t,
         tabId: tid,
-        isCurrentTab: tid === TAB_ID && !t.offline,
+        isCurrentTab: tid === TAB_ID,
         status: classifyTabRecord(t),
       });
     }
@@ -1315,7 +1176,7 @@
   }
 
   function summarizeAllTabs(accounts) {
-    const counts = { total: 0, running: 0, done: 0, paused: 0, quota: 0, stuck: 0, limit: 0, offline: 0 };
+    const counts = { total: 0, running: 0, done: 0, paused: 0, quota: 0, stuck: 0, limit: 0 };
     const now = Date.now();
     for (const acc of accounts) {
       const tabs = getActiveTabsForAccount(acc, now);
@@ -1369,29 +1230,6 @@
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
       acc.tabs[TAB_ID] = snap;
-      // 同一对话重新唤醒后，按路径自动认领并继承原失联条目的位次与首次打开时间
-      if (hasTrackableConversationPath(snap)) {
-        for (const otherTid of Object.keys(acc.tabs)) {
-          if (otherTid === TAB_ID) continue;
-          const other = acc.tabs[otherTid];
-          if (other?.offline && other.path === snap.path) {
-            if (typeof other.createdAt === 'number' && other.createdAt < TAB_CREATED_AT) {
-              TAB_CREATED_AT = other.createdAt;
-              snap.createdAt = other.createdAt;
-              try {
-                sessionStorage.setItem(CONFIG.tabCreatedAtSessionKey, String(TAB_CREATED_AT));
-              } catch {}
-            }
-            if (Array.isArray(acc.tabOrder)) {
-              const oldPos = acc.tabOrder.indexOf(otherTid);
-              if (oldPos !== -1 && !acc.tabOrder.includes(TAB_ID)) {
-                acc.tabOrder[oldPos] = TAB_ID;
-              }
-            }
-            delete acc.tabs[otherTid];
-          }
-        }
-      }
     }
 
     writeAccountRegistry(reg);
@@ -1860,13 +1698,11 @@
           }
         } else if (t.offline) {
           missingLockFirstSeenAt.delete(tid);
-          if (isOfflineTabExpired(t, now)) {
-            delete tabs[tid];
-            removedAny = true;
-            changed = true;
-          }
+          delete tabs[tid];
+          removedAny = true;
+          changed = true;
         } else {
-          // 锁已释放：超过宽限期后，对未完成的对话标签页保留为失联态，避免 Edge 工作区同步卸载导致统计静默消失
+          // 锁已释放：超过宽限期后立即清除已关闭标签页记录
           const firstMissing = missingLockFirstSeenAt.get(tid) || now;
           if (!missingLockFirstSeenAt.has(tid)) {
             missingLockFirstSeenAt.set(tid, firstMissing);
@@ -1879,14 +1715,9 @@
             missingElapsed >= CONFIG.closedTabGraceMs
           ) {
             missingLockFirstSeenAt.delete(tid);
-            if (shouldRetainAsOffline(t)) {
-              markTabOffline(t, now);
-              changed = true;
-            } else {
-              delete tabs[tid];
-              removedAny = true;
-              changed = true;
-            }
+            delete tabs[tid];
+            removedAny = true;
+            changed = true;
           }
         }
       }
@@ -4113,6 +3944,90 @@
     } catch {}
   }
 
+  // 方案 D 静默配色：仅对低余量做克制着色，正常状态保持中性灰白
+  function getMutedQuotaTextColor(remPct, hasError = false) {
+    if (typeof remPct !== 'number' || Number.isNaN(remPct)) {
+      return hasError ? '#fca5a5' : '#71717a';
+    }
+    if (remPct <= 15) return '#fca5a5';
+    if (remPct <= 30) return '#fcd34d';
+    return '#e4e4e7';
+  }
+
+  function formatCompactPct(remPct, isLoading = false, hasError = false) {
+    if (typeof remPct === 'number' && !Number.isNaN(remPct)) {
+      return `${Math.round(remPct)}%`;
+    }
+    if (isLoading) return '…';
+    return hasError ? '!' : '--';
+  }
+
+  function getStatusDotColor(group) {
+    switch (group) {
+      case 'running':
+        return '#34d399';
+      case 'done':
+        return '#60a5fa';
+      case 'quota':
+        return '#c084fc';
+      case 'stuck':
+        return '#f59e0b';
+      case 'limit':
+        return '#f87171';
+      default:
+        return '#6b7280';
+    }
+  }
+
+  function createQuietSwitch() {
+    const track = document.createElement('span');
+    Object.assign(track.style, {
+      position: 'relative',
+      display: 'inline-block',
+      width: '28px',
+      height: '15px',
+      borderRadius: '999px',
+      background: '#3f3f46',
+      transition: 'background 0.16s ease',
+      flexShrink: '0',
+      boxSizing: 'border-box',
+    });
+    const knob = document.createElement('span');
+    Object.assign(knob.style, {
+      position: 'absolute',
+      top: '2px',
+      left: '2px',
+      width: '11px',
+      height: '11px',
+      borderRadius: '50%',
+      background: '#fafafa',
+      transition: 'transform 0.16s ease',
+      boxShadow: '0 1px 2px rgba(0, 0, 0, 0.35)',
+    });
+    track.appendChild(knob);
+    track._knob = knob;
+    return track;
+  }
+
+  function setQuietSwitchVisual(trackEl, isOn, trackColor = '#3b82f6') {
+    if (!trackEl) return;
+    trackEl.style.background = isOn ? trackColor : '#3f3f46';
+    if (trackEl._knob) {
+      trackEl._knob.style.transform = isOn ? 'translateX(13px)' : 'translateX(0px)';
+    }
+  }
+
+  function bindGhostButtonHover(btn, activeBg = 'rgba(255, 255, 255, 0.08)') {
+    btn.addEventListener('mouseenter', () => {
+      btn.style.background = activeBg;
+      btn.style.color = '#fafafa';
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.background = 'transparent';
+      btn.style.color = '#a1a1aa';
+    });
+  }
+
   function applyResponsivePanelStyles() {
     if (!panelContainer || !expandedBoxEl) return;
     const vp = getViewportSize();
@@ -4123,8 +4038,8 @@
     }
 
     if (drawerMode) {
-      // 手机端右侧滑出抽屉：宽 88vw（上限 390px）、全高、更大点击热区
-      const drawerWidth = Math.min(Math.round(vp.width * 0.88), 390);
+      // 手机端右侧滑出抽屉：宽 88vw（上限 380px）、全高、增大点击热区
+      const drawerWidth = Math.min(Math.round(vp.width * 0.88), 380);
       panelContainer.style.top = '0px';
       panelContainer.style.left = 'auto';
       panelContainer.style.right = '0px';
@@ -4134,10 +4049,10 @@
         width: `${drawerWidth}px`,
         height: `${vp.height}px`,
         maxHeight: `${vp.height}px`,
-        borderRadius: '16px 0 0 16px',
-        padding: '12px 12px 20px 12px',
-        gap: '8px',
-        border: '1px solid rgba(255, 255, 255, 0.16)',
+        borderRadius: '14px 0 0 14px',
+        padding: '14px 14px 22px 14px',
+        gap: '10px',
+        border: '1px solid rgba(255, 255, 255, 0.12)',
         borderRight: 'none',
       });
 
@@ -4145,23 +4060,26 @@
         headerBarEl.style.minHeight = '34px';
         headerBarEl.style.cursor = 'default';
       }
-      if (dragTitleEl) {
-        dragTitleEl.style.fontSize = '13px';
-      }
+      if (dragTitleEl) dragTitleEl.style.fontSize = '13px';
       if (newChatBtnEl) {
-        newChatBtnEl.style.height = '32px';
-        newChatBtnEl.style.padding = '0 10px';
+        newChatBtnEl.style.height = '30px';
+        newChatBtnEl.style.padding = '0 9px';
         newChatBtnEl.style.fontSize = '12px';
       }
+      if (refreshAllBtnEl) {
+        refreshAllBtnEl.style.width = '30px';
+        refreshAllBtnEl.style.height = '30px';
+        refreshAllBtnEl.style.fontSize = '13px';
+      }
       if (collapseBtnEl) {
-        collapseBtnEl.style.width = '34px';
-        collapseBtnEl.style.height = '32px';
-        collapseBtnEl.style.fontSize = '14px';
+        collapseBtnEl.style.width = '30px';
+        collapseBtnEl.style.height = '30px';
+        collapseBtnEl.style.fontSize = '13px';
       }
       if (resizeLeftHandleEl) resizeLeftHandleEl.style.display = 'none';
       if (resizeRightHandleEl) resizeRightHandleEl.style.display = 'none';
     } else {
-      // 桌面端悬浮窗：使用用户可调宽度并恢复悬停尺寸
+      // 桌面端悬浮窗：静默暗色圆角卡片，支持左右边缘拖拽调宽
       const targetWidth = clampPanelWidth(uiLayoutState.width, vp.width);
       uiLayoutState.width = targetWidth;
       panelContainer.style.height = 'auto';
@@ -4171,28 +4089,31 @@
         width: `${targetWidth}px`,
         height: 'auto',
         maxHeight: `${Math.max(160, vp.height - CONFIG.snapEdgeMarginPx * 2)}px`,
-        borderRadius: '13px',
-        padding: '7px',
-        gap: '6px',
-        border: '1px solid rgba(255, 255, 255, 0.14)',
+        borderRadius: '12px',
+        padding: '10px',
+        gap: '8px',
+        border: '1px solid rgba(255, 255, 255, 0.09)',
       });
 
       if (headerBarEl) {
-        headerBarEl.style.minHeight = '28px';
+        headerBarEl.style.minHeight = '24px';
         headerBarEl.style.cursor = 'grab';
       }
-      if (dragTitleEl) {
-        dragTitleEl.style.fontSize = '11.5px';
-      }
+      if (dragTitleEl) dragTitleEl.style.fontSize = '12px';
       if (newChatBtnEl) {
-        newChatBtnEl.style.height = '26px';
-        newChatBtnEl.style.padding = '0 8px';
+        newChatBtnEl.style.height = '24px';
+        newChatBtnEl.style.padding = '0 7px';
         newChatBtnEl.style.fontSize = '11px';
       }
+      if (refreshAllBtnEl) {
+        refreshAllBtnEl.style.width = '24px';
+        refreshAllBtnEl.style.height = '24px';
+        refreshAllBtnEl.style.fontSize = '12px';
+      }
       if (collapseBtnEl) {
-        collapseBtnEl.style.width = '28px';
-        collapseBtnEl.style.height = '26px';
-        collapseBtnEl.style.fontSize = '13px';
+        collapseBtnEl.style.width = '24px';
+        collapseBtnEl.style.height = '24px';
+        collapseBtnEl.style.fontSize = '12px';
       }
       const showResize = !uiLayoutState.collapsed && vp.width > CONFIG.mobileBreakpointPx;
       if (resizeLeftHandleEl) resizeLeftHandleEl.style.display = showResize ? 'block' : 'none';
@@ -4204,7 +4125,6 @@
     hideTooltip();
     if (isCollapsed) {
       selectedDetailAccountIdx = null;
-      renderDetailDrawer();
     }
     if (collapsedPillEl && expandedBoxEl) {
       collapsedPillEl.style.display = isCollapsed ? 'flex' : 'none';
@@ -4238,9 +4158,9 @@
     const vp = getViewportSize();
     const margin = CONFIG.snapEdgeMarginPx;
     const rect = panelContainer.getBoundingClientRect();
-    const fallbackW = uiLayoutState.collapsed ? 96 : uiLayoutState.width || CONFIG.panelDefaultWidthPx;
+    const fallbackW = uiLayoutState.collapsed ? 108 : uiLayoutState.width || CONFIG.panelDefaultWidthPx;
     const w = Math.max(60, Math.round(rect.width || fallbackW));
-    const h = Math.max(32, Math.round(rect.height || (uiLayoutState.collapsed ? 34 : 220)));
+    const h = Math.max(30, Math.round(rect.height || (uiLayoutState.collapsed ? 30 : 220)));
 
     const clampedTop = Math.max(margin, Math.min(vp.height - h - margin, uiLayoutState.top));
     uiLayoutState.top = Math.round(clampedTop);
@@ -4278,6 +4198,9 @@
     if (autopilotEnabled && autopilotStatus === 'limit_reached') {
       return true;
     }
+    if (enabled && IS_TOP && CONFIG.enableAutoRefresh && (refreshMode === 'stuck_watch' || refreshMode === 'quota_wait')) {
+      return true;
+    }
     return false;
   }
 
@@ -4289,29 +4212,42 @@
       index: curIdx,
       ...usageState,
     };
+    const isLoading = loadingAccounts.has(curIdx);
     const eval5h = evaluateFiveHourBudget(curAcc);
     const evalWeek = evaluateWeeklyBudget(curAcc);
-    const tabSummary = summarizeAllTabs(accounts);
-    const alertFlag = hasCurrentTabAlert() || tabSummary.offline > 0;
+    const alertFlag = hasCurrentTabAlert();
 
-    collapsedPillEl.style.background = 'rgba(18, 19, 24, 0.9)';
+    let dotColor = '#6b7280';
+    if (enabled) {
+      if (autopilotStatus === 'done') dotColor = '#60a5fa';
+      else if (refreshMode === 'stuck_watch') dotColor = '#f59e0b';
+      else if (refreshMode === 'quota_wait') dotColor = '#c084fc';
+      else dotColor = '#34d399';
+    }
+
+    collapsedPillEl.style.background = 'rgba(24, 24, 27, 0.94)';
     collapsedPillEl.style.border = alertFlag
-      ? '1px solid rgba(248, 113, 113, 0.85)'
-      : '1px solid rgba(255, 255, 255, 0.2)';
-    collapsedPillEl.style.opacity = enabled ? '0.96' : '0.78';
+      ? '1px solid rgba(251, 191, 36, 0.55)'
+      : '1px solid rgba(255, 255, 255, 0.12)';
+    collapsedPillEl.style.opacity = enabled ? '0.96' : '0.8';
 
     clearChildren(collapsedPillEl);
+    collapsedPillEl.appendChild(
+      h('span', {
+        width: '6px',
+        height: '6px',
+        borderRadius: '50%',
+        background: dotColor,
+        flexShrink: '0',
+      })
+    );
     collapsedPillEl.appendChild(
       h(
         'span',
         {
-          fontWeight: '800',
-          fontSize: '10.5px',
-          padding: '2px 6px',
-          borderRadius: '999px',
-          background: '#2563eb',
-          color: '#fff',
-          flexShrink: '0',
+          fontWeight: '600',
+          fontSize: '11px',
+          color: '#fafafa',
           fontVariantNumeric: 'tabular-nums',
         },
         `#${curIdx}`
@@ -4321,172 +4257,128 @@
       h(
         'span',
         {
-          fontWeight: '700',
-          fontSize: '10.5px',
-          padding: '2px 6px',
-          borderRadius: '999px',
-          background: eval5h.color,
-          color: '#fff',
-          whiteSpace: 'nowrap',
+          fontSize: '11px',
+          color: getMutedQuotaTextColor(eval5h.remPct, Boolean(curAcc.error)),
           fontVariantNumeric: 'tabular-nums',
         },
-        eval5h.chipText
+        formatCompactPct(eval5h.remPct, isLoading, Boolean(curAcc.error))
       )
+    );
+    collapsedPillEl.appendChild(
+      h('span', { fontSize: '10.5px', color: '#52525b' }, '/')
     );
     collapsedPillEl.appendChild(
       h(
         'span',
         {
-          fontWeight: '700',
-          fontSize: '10.5px',
-          padding: '2px 6px',
-          borderRadius: '999px',
-          background: evalWeek.color,
-          color: '#fff',
-          whiteSpace: 'nowrap',
+          fontSize: '11px',
+          color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(curAcc.error)),
           fontVariantNumeric: 'tabular-nums',
         },
-        evalWeek.chipText
+        formatCompactPct(evalWeek.remPct, isLoading, Boolean(curAcc.error))
       )
     );
-    if (
-      tabSummary.total > 1 ||
-      tabSummary.done > 0 ||
-      tabSummary.stuck > 0 ||
-      tabSummary.quota > 0 ||
-      tabSummary.offline > 0
-    ) {
-      const miniParts = [];
-      if (tabSummary.running > 0) miniParts.push(`▶${tabSummary.running}`);
-      if (tabSummary.done > 0) miniParts.push(`✓${tabSummary.done}`);
-      if (tabSummary.paused > 0) miniParts.push(`⏸${tabSummary.paused}`);
-      if (tabSummary.quota > 0) miniParts.push(`⏳${tabSummary.quota}`);
-      if (tabSummary.stuck > 0) miniParts.push(`⚠${tabSummary.stuck}`);
-      if (tabSummary.offline > 0) miniParts.push(`⚡${tabSummary.offline}`);
-      if (miniParts.length > 0) {
-        collapsedPillEl.appendChild(
-          h(
-            'span',
-            {
-              fontWeight: '700',
-              fontSize: '10px',
-              padding: '2px 5px',
-              borderRadius: '999px',
-              background: 'rgba(255, 255, 255, 0.14)',
-              color: '#f8fafc',
-              whiteSpace: 'nowrap',
-              fontVariantNumeric: 'tabular-nums',
-            },
-            miniParts.join(' ')
-          )
-        );
-      }
-    }
     if (alertFlag) {
       collapsedPillEl.appendChild(
-        h('span', { fontSize: '11px', lineHeight: '1', color: '#fca5a5' }, '⚠')
-      );
-    } else if (!enabled) {
-      collapsedPillEl.appendChild(
-        h('span', { fontSize: '10px', opacity: '0.85', color: '#e2e8f0' }, '⏸')
+        h('span', { fontSize: '10.5px', color: '#fcd34d', lineHeight: '1' }, '!')
       );
     }
   }
 
   function updateAutopilotUI() {
-    if (!autopilotBtn) return;
+    if (!autopilotBtn || !autopilotMetaEl || !autopilotSwitchEl) return;
+
     if (!autopilotEnabled) {
-      autopilotBtn.textContent = `续跑: OFF (${autopilotCount}/${CONFIG.autopilotMaxContinues})`;
-      autopilotBtn.style.background = '#5f6368';
-      autopilotBtn.style.opacity = '0.78';
+      autopilotMetaEl.textContent = `OFF · ${autopilotCount}/${CONFIG.autopilotMaxContinues}`;
+      autopilotMetaEl.style.color = '#71717a';
+      setQuietSwitchVisual(autopilotSwitchEl, false);
       autopilotBtn.title = '点击开启当前 Tab 的 Autopilot 哨兵自动续跑';
       return;
     }
 
-    autopilotBtn.style.opacity = '0.96';
     switch (autopilotStatus) {
       case 'pending':
-        autopilotBtn.textContent = `续跑中… (${autopilotCount + 1}/${CONFIG.autopilotMaxContinues})`;
-        autopilotBtn.style.background = '#0284c7';
+        autopilotMetaEl.textContent = `续跑中… ${autopilotCount + 1}/${CONFIG.autopilotMaxContinues}`;
+        autopilotMetaEl.style.color = '#93c5fd';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#3b82f6');
         autopilotBtn.title = `即将自动发送 "${CONFIG.autopilotContinueText}"（${autopilotReason}）`;
         break;
       case 'done':
-        autopilotBtn.textContent = '续跑: 已完工停刷 ✓';
-        autopilotBtn.style.background = '#15803d';
+        autopilotMetaEl.textContent = '已完工停刷 ✓';
+        autopilotMetaEl.style.color = '#93c5fd';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#2563eb');
         autopilotBtn.title = '检测到 AUTOPILOT_DONE，已自动停止刷新与续跑（点击可重置恢复）';
         break;
       case 'limit_reached':
-        autopilotBtn.textContent = `续跑: 达上限 (${autopilotCount})`;
-        autopilotBtn.style.background = '#c2410c';
+        autopilotMetaEl.textContent = `达上限 ${autopilotCount}`;
+        autopilotMetaEl.style.color = '#fcd34d';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#d97706');
         autopilotBtn.title = `已达最大连续自动续跑次数 ${CONFIG.autopilotMaxContinues}（点击重置）`;
         break;
       default:
-        autopilotBtn.textContent = `续跑: ON (${autopilotCount}/${CONFIG.autopilotMaxContinues})`;
-        autopilotBtn.style.background = '#0f766e';
+        autopilotMetaEl.textContent = `${autopilotCount}/${CONFIG.autopilotMaxContinues}`;
+        autopilotMetaEl.style.color = '#a1a1aa';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#3b82f6');
         autopilotBtn.title = '二态续跑：AUTOPILOT_CONTINUE/HUMAN 自动延迟发继续并校验送达，AUTOPILOT_DONE 自动停刷';
         break;
     }
   }
 
   function updateToggleUI() {
-    if (!toggleBtn) return;
+    if (!toggleBtn || !toggleMetaEl || !toggleSwitchEl) return;
 
     if (!enabled) {
-      toggleBtn.textContent = `Auto: OFF (${clickCount})`;
-      toggleBtn.style.background = '#5f6368';
-      toggleBtn.style.opacity = '0.78';
+      toggleMetaEl.textContent = `OFF · ${clickCount}`;
+      toggleMetaEl.style.color = '#71717a';
+      setQuietSwitchVisual(toggleSwitchEl, false);
       return;
     }
 
     if (IS_TOP && CONFIG.enableAutoRefresh && autopilotStatus === 'done') {
-      toggleBtn.textContent = `Auto: 已完工停刷 ✓`;
-      toggleBtn.style.background = '#15803d';
-      toggleBtn.style.opacity = '0.95';
+      toggleMetaEl.textContent = '已完工停刷 ✓';
+      toggleMetaEl.style.color = '#93c5fd';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#2563eb');
       return;
     }
 
     if (IS_TOP && CONFIG.enableAutoRefresh && !isChatPage()) {
-      toggleBtn.textContent = `Auto: ON (${clickCount}) · 暂停`;
-      toggleBtn.style.background = '#64748b';
-      toggleBtn.style.opacity = '0.9';
+      toggleMetaEl.textContent = `暂停 · ${clickCount}`;
+      toggleMetaEl.style.color = '#a1a1aa';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#52525b');
       return;
     }
 
     if (IS_TOP && CONFIG.enableAutoRefresh && refreshMode === 'quota_wait') {
       const rem = formatRemaining(nextRefreshAt - Date.now());
-      toggleBtn.textContent = quotaHasExactTime
-        ? `限额(${quotaResetLabel}) ${rem}`
-        : `限额探测 ${rem}`;
-      toggleBtn.style.background = '#7c3aed';
-      toggleBtn.style.opacity = '0.96';
+      toggleMetaEl.textContent = quotaHasExactTime
+        ? `限额 ${quotaResetLabel} · ${rem}`
+        : `限额探测 · ${rem}`;
+      toggleMetaEl.style.color = '#d8b4fe';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#7c3aed');
       return;
     }
 
     if (pendingClicks.size > 0) {
-      toggleBtn.textContent = `Auto: ON (${clickCount}) · 待点允许`;
-      toggleBtn.style.background = '#15803d';
-      toggleBtn.style.opacity = '0.96';
+      toggleMetaEl.textContent = `待点允许 · ${clickCount}`;
+      toggleMetaEl.style.color = '#6ee7b7';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#059669');
       return;
     }
 
     const isStuckWatch = IS_TOP && CONFIG.enableAutoRefresh && refreshMode === 'stuck_watch';
-    const prefixTag = isStuckWatch ? '卡住' : refreshQueuedByGlobal ? '排队' : '';
+    const prefixTag = isStuckWatch ? '卡住 ' : refreshQueuedByGlobal ? '排队 ' : '';
     const refreshSuffix =
       IS_TOP && CONFIG.enableAutoRefresh
-        ? ` · ${prefixTag}${formatRemaining(nextRefreshAt - Date.now())}`
-        : '';
+        ? `${prefixTag}${formatRemaining(nextRefreshAt - Date.now())}`
+        : 'ON';
 
-    toggleBtn.textContent = `Auto: ON (${clickCount})${refreshSuffix}`;
-
+    toggleMetaEl.textContent = `${refreshSuffix} · ${clickCount}`;
     if (isStuckWatch) {
-      toggleBtn.style.background = '#d97706';
-      toggleBtn.style.opacity = '0.96';
-    } else if (refreshQueuedByGlobal) {
-      toggleBtn.style.background = '#0369a1';
-      toggleBtn.style.opacity = '0.95';
+      toggleMetaEl.style.color = '#fcd34d';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#d97706');
     } else {
-      toggleBtn.style.background = '#1a73e8';
-      toggleBtn.style.opacity = '0.94';
+      toggleMetaEl.style.color = '#a1a1aa';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#3b82f6');
     }
   }
 
@@ -4495,13 +4387,13 @@
     const vp = getViewportSize();
     const panelRect = panelContainer.getBoundingClientRect();
     const anchorRect = anchorEl.getBoundingClientRect();
-    const tipWidth = 248;
+    const tipWidth = 240;
 
     const showOnRight = panelRect.left < tipWidth + 16;
     const left = showOnRight
       ? Math.min(vp.width - tipWidth - 8, panelRect.right + 8)
       : Math.max(8, panelRect.left - tipWidth - 8);
-    const top = Math.max(8, Math.min(vp.height - 210, anchorRect.top - 6));
+    const top = Math.max(8, Math.min(vp.height - 200, anchorRect.top - 4));
 
     tooltipEl.style.left = `${Math.round(left)}px`;
     tooltipEl.style.top = `${Math.round(top)}px`;
@@ -4511,6 +4403,7 @@
     clearChildren(targetEl);
     const eval5h = evaluateFiveHourBudget(acc);
     const evalWeek = evaluateWeeklyBudget(acc);
+    const smartInfo = computeSmartAccountScore(acc);
     const updatedText = acc.updatedAt
       ? new Date(acc.updatedAt).toLocaleTimeString()
       : '未更新';
@@ -4518,88 +4411,85 @@
     const isLoading = loadingAccounts.has(acc.index);
     const tierStr = acc.tier ? ` · ${acc.tier}` : '';
 
-    targetEl.appendChild(
-      h(
-        'div',
-        {
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '6px',
-          marginBottom: '5px',
-        },
-        [
-          h(
-            'span',
-            { fontWeight: '700', fontSize: '11.5px', color: '#f8fafc' },
-            `账号 #${acc.index}${isCurrent ? ' (当前)' : ''}${tierStr}`
-          ),
-          h(
-            'span',
-            {
-              padding: '1px 6px',
-              borderRadius: '999px',
-              fontSize: '10px',
-              fontWeight: '700',
-              color: '#fff',
-              background: eval5h.color,
-              whiteSpace: 'nowrap',
-            },
-            eval5h.badge
-          ),
-        ]
-      )
-    );
+    if (!interactive) {
+      targetEl.appendChild(
+        h(
+          'div',
+          {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '6px',
+            marginBottom: '5px',
+          },
+          [
+            h(
+              'span',
+              { fontWeight: '600', fontSize: '11.5px', color: '#fafafa' },
+              `账号 #${acc.index}${isCurrent ? ' · 当前' : ''}${tierStr}`
+            ),
+            h(
+              'span',
+              { fontSize: '10.5px', color: '#a1a1aa' },
+              eval5h.badge
+            ),
+          ]
+        )
+      );
+    }
 
+    const summaryLine =
+      eval5h.runMin !== null
+        ? `${smartInfo.tag} · 可连跑约 ${eval5h.runMin}m`
+        : `${smartInfo.tag} · ${smartInfo.detail}`;
     targetEl.appendChild(
       h(
         'div',
         {
           fontSize: '10.5px',
           lineHeight: '1.4',
-          color: '#e2e8f0',
-          marginBottom: '5px',
-          padding: '5px 7px',
-          borderRadius: '6px',
-          background: 'rgba(255,255,255,0.06)',
+          color: '#d4d4d8',
+          marginBottom: '4px',
         },
-        eval5h.verdict
+        summaryLine
       )
     );
 
     const rows = [
-      h('div', null, [
-        h('span', { color: '#94a3b8' }, '5h 剩余：'),
-        h('b', { color: '#f8fafc' }, formatPct(eval5h.remPct)),
-        h('span', { color: '#94a3b8' }, ` (重置 ${eval5h.resetText} · ${eval5h.countdownText})`),
+      h('div', { fontVariantNumeric: 'tabular-nums' }, [
+        h('span', { color: '#71717a' }, '5h：'),
+        h('span', { color: getMutedQuotaTextColor(eval5h.remPct), fontWeight: '600' }, formatPct(eval5h.remPct)),
+        h('span', { color: '#71717a' }, ` · 重置 ${eval5h.resetText} (${eval5h.countdownText})`),
+      ]),
+      h('div', { fontVariantNumeric: 'tabular-nums' }, [
+        h('span', { color: '#71717a' }, '周：'),
+        h('span', { color: getMutedQuotaTextColor(evalWeek.remPct), fontWeight: '600' }, formatPct(evalWeek.remPct)),
+        h('span', { color: '#71717a' }, ` · 重置 ${evalWeek.resetText} (${evalWeek.countdownText})`),
       ]),
     ];
 
-    if (eval5h.runMin !== null) {
+    if (acc.error) {
       rows.push(
-        h('div', null, [
-          h('span', { color: '#94a3b8' }, '可连跑：'),
-          h('b', { color: '#f8fafc' }, `约 ${eval5h.runMin}m`),
-          h('span', { color: '#64748b' }, ` (满额=${CONFIG.fiveHourFullRunMinutes}m)`),
-        ])
+        h('div', { color: '#fca5a5', marginTop: '2px' }, `异常：${acc.error}`)
       );
     }
 
     rows.push(
-      h('div', null, [
-        h('span', { color: '#94a3b8' }, '周剩余：'),
-        h('b', { color: '#f8fafc' }, formatPct(evalWeek.remPct)),
-        h('span', { color: '#94a3b8' }, ` (重置 ${evalWeek.resetText} · ${evalWeek.countdownText})`),
-      ])
-    );
-
-    const smartInfo = computeSmartAccountScore(acc);
-    rows.push(
-      h('div', null, [
-        h('span', { color: '#94a3b8' }, '智能推荐：'),
-        h('b', { color: '#7dd3fc' }, smartInfo.tag),
-        h('span', { color: '#94a3b8' }, ` · ${smartInfo.detail}`),
-      ])
+      h(
+        'div',
+        {
+          marginTop: '3px',
+          fontSize: '9.5px',
+          color: '#71717a',
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontVariantNumeric: 'tabular-nums',
+        },
+        [
+          h('span', null, `/u/${acc.index}${tierStr}`),
+          h('span', null, `更新 ${updatedText}`),
+        ]
+      )
     );
 
     targetEl.appendChild(
@@ -4610,226 +4500,52 @@
       )
     );
 
-    const accTabs = getActiveTabsForAccount(acc);
-    if (accTabs.length > 0) {
-      const tabRows = accTabs.map((t, i) => {
-        const isOffline = Boolean(t.offline);
-        const ageSec = t.lastHeartbeatAt
-          ? Math.max(0, Math.round((Date.now() - t.lastHeartbeatAt) / 1000))
-          : null;
-        const slotText = t.isCurrentTab ? '本页' : isOffline ? '离线' : `T${i + 1}`;
-        const apSuffix = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
-        const ageSuffix =
-          !isOffline && ageSec !== null && !t.isCurrentTab ? ` · ${ageSec}s前` : '';
-        const dismissBtn =
-          interactive && isOffline
-            ? h(
-                'button',
-                {
-                  padding: '0 4px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  background: 'rgba(239,68,68,0.24)',
-                  color: '#fecaca',
-                  fontSize: '10px',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                  flexShrink: '0',
-                },
-                '×',
-                { type: 'button', title: '确认已关闭并移除此失联记录' }
-              )
-            : null;
-        if (dismissBtn) {
-          dismissBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            dismissOfflineTab(acc.index, t.tabId);
-          });
-        }
-        const rowEl = h(
-          'div',
-          {
-            display: 'flex',
-            alignItems: 'center',
-            gap: '5px',
-            padding: '3px 5px',
-            borderRadius: '6px',
-            background: isOffline ? 'rgba(225, 29, 72, 0.16)' : 'rgba(255,255,255,0.05)',
-            border: isOffline ? '1px dashed rgba(251, 113, 133, 0.45)' : 'none',
-            fontSize: '10px',
-            lineHeight: '1.3',
-            cursor: t.isCurrentTab ? 'default' : 'pointer',
-          },
-          [
-            h(
-              'span',
-              {
-                padding: '1px 4px',
-                borderRadius: '4px',
-                fontWeight: '700',
-                fontSize: '9.5px',
-                background: t.isCurrentTab
-                  ? '#2563eb'
-                  : isOffline
-                  ? 'rgba(225, 29, 72, 0.45)'
-                  : 'rgba(255,255,255,0.14)',
-                color: '#fff',
-                flexShrink: '0',
-              },
-              slotText
-            ),
-            h(
-              'span',
-              {
-                padding: '1px 5px',
-                borderRadius: '4px',
-                fontWeight: '700',
-                fontSize: '9.5px',
-                background: t.status.bg,
-                color: t.status.color,
-                whiteSpace: 'nowrap',
-                flexShrink: '0',
-              },
-              `${t.status.icon} ${t.status.label}`
-            ),
-            h(
-              'span',
-              {
-                flex: '1',
-                color: '#cbd5e1',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              },
-              `${t.title || '对话'}${apSuffix}${ageSuffix}`
-            ),
-            dismissBtn,
-          ],
-          t.isCurrentTab
-            ? null
-            : {
-                title: isOffline
-                  ? `${t.offlineReason || '标签页已失联'}（点击重新打开该对话）`
-                  : '点击切换到该标签页',
-              }
-        );
-        if (!t.isCurrentTab) {
-          rowEl.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (isOffline) {
-              openOfflineTabUrl(t, acc);
-            } else {
-              requestFocusTab(t.tabId);
-            }
-          });
-        }
-        return rowEl;
-      });
-
-      targetEl.appendChild(
-        h(
-          'div',
-          {
-            marginTop: '6px',
-            paddingTop: '5px',
-            borderTop: '1px solid rgba(255,255,255,0.1)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '3px',
-          },
-          [
-            h(
-              'div',
-              { fontSize: '10px', fontWeight: '700', color: '#94a3b8' },
-              `活跃标签页 (${accTabs.length})`
-            ),
-            ...tabRows,
-          ]
-        )
-      );
-    }
-
-    if (acc.error) {
-      targetEl.appendChild(
-        h(
-          'div',
-          { color: '#fca5a5', fontSize: '10.5px', marginTop: '4px' },
-          `最近异常：${acc.error}`
-        )
-      );
-    }
-
-    targetEl.appendChild(
-      h(
-        'div',
-        {
-          marginTop: '5px',
-          fontSize: '9.5px',
-          color: '#94a3b8',
-          display: 'flex',
-          justifyContent: 'space-between',
-        },
-        [
-          h('span', null, `/u/${acc.index}`),
-          h('span', null, `更新: ${updatedText}`),
-        ]
-      )
-    );
-
     if (interactive) {
       const actionBtnBase = {
-        flex: '1',
-        minWidth: '50px',
-        padding: '4px 6px',
+        padding: '3px 7px',
         borderRadius: '6px',
-        border: 'none',
-        background: 'rgba(255,255,255,0.14)',
-        color: '#f8fafc',
+        border: '1px solid rgba(255, 255, 255, 0.1)',
+        background: 'transparent',
+        color: '#d4d4d8',
         fontSize: '10.5px',
-        fontWeight: '600',
+        fontWeight: '500',
         cursor: 'pointer',
+        transition: 'background 0.14s ease, color 0.14s ease',
+      };
+      const mkActionBtn = (text, attrs, extraStyle = {}) => {
+        const b = h('button', { ...actionBtnBase, ...extraStyle }, text, { type: 'button', ...attrs });
+        b.addEventListener('mouseenter', () => {
+          b.style.background = 'rgba(255, 255, 255, 0.08)';
+        });
+        b.addEventListener('mouseleave', () => {
+          b.style.background = 'transparent';
+        });
+        return b;
       };
       const btns = [
-        h(
-          'button',
-          actionBtnBase,
-          isLoading ? '刷新中…' : '↻ 刷新',
-          { type: 'button', 'data-acc-action': 'refresh', 'data-acc-idx': acc.index }
-        ),
-        h(
-          'button',
-          actionBtnBase,
-          'Usage↗',
-          { type: 'button', 'data-acc-action': 'usage', 'data-acc-idx': acc.index }
-        ),
+        mkActionBtn(isLoading ? '刷新中…' : '↻ 刷新', {
+          'data-acc-action': 'refresh',
+          'data-acc-idx': acc.index,
+        }),
+        mkActionBtn('Usage ↗', {
+          'data-acc-action': 'usage',
+          'data-acc-idx': acc.index,
+        }),
       ];
       if (!isCurrent) {
         btns.push(
-          h(
-            'button',
-            { ...actionBtnBase, background: 'rgba(56,189,248,0.22)', color: '#bae6fd' },
-            '打开',
-            { type: 'button', 'data-acc-action': 'open', 'data-acc-idx': acc.index }
-          ),
-          h(
-            'button',
+          mkActionBtn('打开', {
+            'data-acc-action': 'open',
+            'data-acc-idx': acc.index,
+          }),
+          mkActionBtn(
+            '移除',
             {
-              padding: '4px 7px',
-              borderRadius: '6px',
-              border: 'none',
-              background: 'rgba(239,68,68,0.22)',
-              color: '#fecaca',
-              fontSize: '10.5px',
-              fontWeight: '600',
-              cursor: 'pointer',
-            },
-            '×',
-            {
-              type: 'button',
               'data-acc-action': 'remove',
               'data-acc-idx': acc.index,
               title: '从列表中移除此账号',
-            }
+            },
+            { color: '#fca5a5', borderColor: 'rgba(248, 113, 113, 0.22)' }
           )
         );
       }
@@ -4854,37 +4570,11 @@
     }
   }
 
-  function renderDetailDrawer() {
-    if (!detailDrawerEl) return;
-    if (selectedDetailAccountIdx === null || uiLayoutState.collapsed) {
-      detailDrawerEl.style.display = 'none';
-      clearChildren(detailDrawerEl);
-      return;
-    }
-    const accounts = getSortedRegisteredAccounts();
-    const acc = accounts.find((a) => a.index === selectedDetailAccountIdx);
-    if (!acc) {
-      selectedDetailAccountIdx = null;
-      detailDrawerEl.style.display = 'none';
-      clearChildren(detailDrawerEl);
-      return;
-    }
-    renderAccountDetailInto(detailDrawerEl, acc, true);
-    detailDrawerEl.style.display = 'block';
-    window.requestAnimationFrame(() => applyUIPosition(false));
-  }
-
   function updateSortBarUI() {
-    if (!sortBarEl) return;
-    const btns = sortBarEl.querySelectorAll('button[data-sort-mode]');
-    for (const b of btns) {
-      const active = b.getAttribute('data-sort-mode') === accountSortMode;
-      b.style.background = active ? '#2563eb' : 'rgba(255, 255, 255, 0.08)';
-      b.style.color = active ? '#ffffff' : '#cbd5e1';
-      b.style.border = active
-        ? '1px solid rgba(96, 165, 250, 0.7)'
-        : '1px solid rgba(255, 255, 255, 0.08)';
-    }
+    if (!sortCycleBtnEl) return;
+    const current = SORT_MODES.find((m) => m.key === accountSortMode) || SORT_MODES[0];
+    sortCycleBtnEl.textContent = `排序：${current.label} ▾`;
+    sortCycleBtnEl.title = `${current.title}（点击切换排序模式）`;
   }
 
   function setAccountSortMode(mode) {
@@ -4896,69 +4586,39 @@
     log(`账号列表排序已切换为: ${mode}`);
   }
 
+  function cycleAccountSortMode() {
+    const idx = SORT_MODES.findIndex((m) => m.key === accountSortMode);
+    const next = SORT_MODES[(idx + 1) % SORT_MODES.length];
+    if (next) {
+      setAccountSortMode(next.key);
+    }
+  }
+
   function updateUsageUI(forceRender = false) {
     updateCollapsedPillUI();
+    if (!accountsListEl) return;
 
     const accounts = getSortedRegisteredAccounts();
     const curIdx = getAccountIndex();
-    const curAcc = accounts.find((a) => a.index === curIdx) || {
-      index: curIdx,
-      ...usageState,
-    };
-    const curEval5h = evaluateFiveHourBudget(curAcc);
-    const curEvalWeek = evaluateWeeklyBudget(curAcc);
-
-    if (currentFiveHourBtn) {
-      currentFiveHourBtn.textContent = curEval5h.chipText;
-      currentFiveHourBtn.style.background = curEval5h.color;
-    }
-    if (currentWeeklyBtn) {
-      currentWeeklyBtn.textContent = curEvalWeek.chipText;
-      currentWeeklyBtn.style.background = curEvalWeek.color;
-    }
-
-    if (!accountsListEl) return;
-
     const globalTabSummary = summarizeAllTabs(accounts);
+
     if (accountsHeaderEl) {
       clearChildren(accountsHeaderEl);
+      const alertCount = globalTabSummary.stuck + globalTabSummary.quota + globalTabSummary.limit;
+      const labelText =
+        alertCount > 0
+          ? `${accounts.length} 账号 · ${globalTabSummary.total} 对话 · ${alertCount} 异常`
+          : `${accounts.length} 账号 · ${globalTabSummary.total} 对话`;
       accountsHeaderEl.appendChild(
-        h('span', null, `账号 (${accounts.length}) · ${globalTabSummary.total} Tab`)
+        h(
+          'span',
+          {
+            color: alertCount > 0 ? '#fcd34d' : '#71717a',
+            fontVariantNumeric: 'tabular-nums',
+          },
+          labelText
+        )
       );
-      const badgeDefs = [
-        { k: 'running', icon: '▶', color: '#5eead4', bg: 'rgba(15, 118, 110, 0.4)' },
-        { k: 'done', icon: '✓', color: '#86efac', bg: 'rgba(21, 128, 61, 0.42)' },
-        { k: 'paused', icon: '⏸', color: '#cbd5e1', bg: 'rgba(100, 116, 139, 0.4)' },
-        { k: 'quota', icon: '⏳', color: '#d8b4fe', bg: 'rgba(124, 58, 237, 0.4)' },
-        { k: 'stuck', icon: '⚠', color: '#fdba74', bg: 'rgba(217, 119, 6, 0.42)' },
-        { k: 'limit', icon: '⛔', color: '#fca5a5', bg: 'rgba(194, 65, 12, 0.42)' },
-        { k: 'offline', icon: '⚡', color: '#fda4af', bg: 'rgba(225, 29, 72, 0.44)' },
-      ];
-      const summaryBadges = [];
-      for (const b of badgeDefs) {
-        if (globalTabSummary[b.k] > 0) {
-          summaryBadges.push(
-            h(
-              'span',
-              {
-                padding: '0.5px 4px',
-                borderRadius: '4px',
-                fontSize: '9.5px',
-                fontWeight: '700',
-                background: b.bg,
-                color: b.color,
-                fontVariantNumeric: 'tabular-nums',
-              },
-              `${b.icon}${globalTabSummary[b.k]}`
-            )
-          );
-        }
-      }
-      if (summaryBadges.length > 0) {
-        accountsHeaderEl.appendChild(
-          h('span', { display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }, summaryBadges)
-        );
-      }
     }
 
     // 计算渲染签名避免每秒无变化时重建 DOM（防止点击/滚动被打断）
@@ -4970,17 +4630,18 @@
       const tabsSig = accTabs
         .map(
           (t) =>
-            `${t.tabId}:${t.offline ? 'off' : 'on'}:${t.status.shortLabel}:${t.title || ''}:${
+            `${t.tabId}:${t.status.group}:${t.status.shortLabel}:${t.title || ''}:${
               t.autopilotCount || 0
             }`
         )
         .join(',');
       return [
         acc.index,
-        e5.chipText,
-        e5.color,
-        ew.chipText,
-        ew.color,
+        e5.remPct ?? '',
+        e5.countdownText,
+        ew.remPct ?? '',
+        ew.countdownText,
+        acc.error || '',
         loadingAccounts.has(acc.index) ? 1 : 0,
         selectedDetailAccountIdx === acc.index ? 1 : 0,
         tabsSig,
@@ -4998,9 +4659,19 @@
     for (const acc of accounts) {
       const isCurrent = acc.index === curIdx;
       const isSelected = selectedDetailAccountIdx === acc.index;
+      const isLoading = loadingAccounts.has(acc.index);
       const eval5h = evaluateFiveHourBudget(acc);
       const evalWeek = evaluateWeeklyBudget(acc);
       const accTabs = getActiveTabsForAccount(acc, nowForTabs);
+
+      const baseCardBg = isCurrent
+        ? 'rgba(255, 255, 255, 0.045)'
+        : 'rgba(255, 255, 255, 0.022)';
+      const baseCardBorder = isSelected
+        ? '1px solid rgba(96, 165, 250, 0.42)'
+        : isCurrent
+        ? '1px solid rgba(255, 255, 255, 0.13)'
+        : '1px solid transparent';
 
       const row = document.createElement('div');
       row.setAttribute(UI_ATTR, `acc-row-${acc.index}`);
@@ -5009,23 +4680,16 @@
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'stretch',
-        gap: '4px',
-        padding: '5px 5px',
+        gap: '3px',
+        padding: '6px 8px',
         borderRadius: '8px',
-        border: isSelected
-          ? '1px solid rgba(56, 189, 248, 0.85)'
-          : isCurrent
-          ? '1px solid rgba(255, 255, 255, 0.34)'
-          : '1px solid rgba(255, 255, 255, 0.08)',
-        background: isSelected
-          ? 'rgba(56, 189, 248, 0.18)'
-          : isCurrent
-          ? 'rgba(255, 255, 255, 0.11)'
-          : 'rgba(255, 255, 255, 0.04)',
-        color: '#f8fafc',
+        border: baseCardBorder,
+        background: baseCardBg,
+        color: '#e4e4e7',
         fontFamily: 'system-ui, -apple-system, sans-serif',
         boxSizing: 'border-box',
         textAlign: 'left',
+        transition: 'background 0.14s ease, border-color 0.14s ease',
         userSelect: 'none',
         WebkitTapHighlightColor: 'transparent',
       });
@@ -5034,7 +4698,8 @@
       Object.assign(topBar.style, {
         display: 'flex',
         alignItems: 'center',
-        gap: '4px',
+        justifyContent: 'space-between',
+        gap: '6px',
         width: '100%',
         cursor: 'pointer',
       });
@@ -5045,220 +4710,140 @@
         updateUsageUI(true);
       });
 
-      const idxBadge = document.createElement('span');
-      idxBadge.textContent = isCurrent ? `${acc.index}●` : `${acc.index}`;
-      Object.assign(idxBadge.style, {
-        minWidth: '22px',
-        padding: '2px 4px',
-        borderRadius: '6px',
-        fontSize: '10.5px',
-        fontWeight: '800',
-        textAlign: 'center',
-        background: isCurrent ? '#2563eb' : 'rgba(255, 255, 255, 0.14)',
-        color: '#ffffff',
-        flexShrink: '0',
-        fontVariantNumeric: 'tabular-nums',
-      });
+      const accNameEl = h(
+        'span',
+        {
+          fontSize: '11.5px',
+          fontWeight: '600',
+          color: isCurrent ? '#fafafa' : '#a1a1aa',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        },
+        `账号 #${acc.index}${isCurrent ? ' · 当前' : ''}`
+      );
 
-      const chip5h = document.createElement('span');
-      chip5h.textContent = eval5h.chipText;
-      Object.assign(chip5h.style, {
-        flex: '1',
-        padding: '2.5px 4px',
-        borderRadius: '6px',
-        fontSize: '10px',
-        fontWeight: '700',
-        textAlign: 'center',
-        background: eval5h.color,
-        color: '#ffffff',
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        fontVariantNumeric: 'tabular-nums',
-      });
-
-      const chipWeek = document.createElement('span');
-      chipWeek.textContent = evalWeek.chipText;
-      Object.assign(chipWeek.style, {
-        flex: '1',
-        padding: '2.5px 4px',
-        borderRadius: '6px',
-        fontSize: '10px',
-        fontWeight: '700',
-        textAlign: 'center',
-        background: evalWeek.color,
-        color: '#ffffff',
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        fontVariantNumeric: 'tabular-nums',
-      });
-
-      topBar.appendChild(idxBadge);
-      if (accTabs.length > 1) {
-        topBar.appendChild(
+      const metricsEl = h(
+        'div',
+        {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '5px',
+          fontSize: '11px',
+          fontWeight: '500',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontVariantNumeric: 'tabular-nums',
+          flexShrink: '0',
+        },
+        [
           h(
             'span',
-            {
-              padding: '2px 4px',
-              borderRadius: '5px',
-              fontSize: '9.5px',
-              fontWeight: '800',
-              background: 'rgba(56, 189, 248, 0.25)',
-              color: '#bae6fd',
-              flexShrink: '0',
-              fontVariantNumeric: 'tabular-nums',
-            },
-            `×${accTabs.length}`
-          )
-        );
-      }
-      topBar.appendChild(chip5h);
-      topBar.appendChild(chipWeek);
+            { color: getMutedQuotaTextColor(eval5h.remPct, Boolean(acc.error)) },
+            formatCompactPct(eval5h.remPct, isLoading, Boolean(acc.error))
+          ),
+          h('span', { color: '#52525b' }, '/'),
+          h(
+            'span',
+            { color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(acc.error)) },
+            formatCompactPct(evalWeek.remPct, isLoading, Boolean(acc.error))
+          ),
+        ]
+      );
+
+      topBar.appendChild(accNameEl);
+      topBar.appendChild(metricsEl);
       row.appendChild(topBar);
 
-      // 展示该账号下每个活跃 Tab 的实时状态（运行中/生成中/已完成/暂停/限额/卡住）
+      // 静默展示该账号下每个活跃 Tab（仅 6px 状态圆点 + 精简标题 + 右侧轻量指示）
       if (accTabs.length > 0) {
         const tabStrip = document.createElement('div');
         Object.assign(tabStrip.style, {
           display: 'flex',
           flexDirection: 'column',
-          gap: '2.5px',
+          gap: '1.5px',
           width: '100%',
-          paddingTop: '1px',
+          marginTop: '1px',
         });
 
         accTabs.forEach((t, tabIdx) => {
-          const isOffline = Boolean(t.offline);
-          const slotLabel = t.isCurrentTab ? '本页' : isOffline ? '离线' : `T${tabIdx + 1}`;
-          const apText = t.autopilotCount > 0 ? ` #${t.autopilotCount}` : '';
-          const baseTabBg = t.isCurrentTab
-            ? 'rgba(37, 99, 235, 0.18)'
-            : isOffline
-            ? 'rgba(225, 29, 72, 0.16)'
-            : 'rgba(15, 23, 42, 0.42)';
-          const dismissBtn = isOffline
-            ? h(
-                'button',
-                {
-                  padding: '0 4px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  background: 'rgba(239, 68, 68, 0.26)',
-                  color: '#fecaca',
-                  fontSize: '9.5px',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                  flexShrink: '0',
-                  lineHeight: '1.35',
-                },
-                '×',
-                { type: 'button', title: '确认已关闭并移除此失联记录' }
-              )
-            : null;
-          if (dismissBtn) {
-            dismissBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              dismissOfflineTab(acc.index, t.tabId);
-            });
-          }
+          const slotLabel = t.isCurrentTab ? '本页' : `T${tabIdx + 1}`;
+          const apText = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
+          const dotColor = getStatusDotColor(t.status.group);
+          const isWarnStatus =
+            t.status.group === 'stuck' || t.status.group === 'quota' || t.status.group === 'limit';
+
           const tabLine = h(
             'div',
             {
               display: 'flex',
               alignItems: 'center',
-              gap: '4px',
+              gap: '6px',
               width: '100%',
-              padding: '2px 4px',
-              borderRadius: '5px',
-              background: baseTabBg,
-              border: isOffline ? '1px dashed rgba(251, 113, 133, 0.45)' : 'none',
+              padding: '2px 2px',
+              borderRadius: '4px',
               cursor: t.isCurrentTab ? 'default' : 'pointer',
-              transition: 'background 0.15s ease',
+              transition: 'color 0.14s ease, background 0.14s ease',
               boxSizing: 'border-box',
             },
             [
-              h(
-                'span',
-                {
-                  fontSize: '9px',
-                  fontWeight: '700',
-                  color: t.isCurrentTab ? '#93c5fd' : isOffline ? '#fda4af' : '#94a3b8',
-                  flexShrink: '0',
-                  minWidth: '20px',
-                },
-                slotLabel
-              ),
-              h(
-                'span',
-                {
-                  padding: '0.5px 4px',
-                  borderRadius: '4px',
-                  fontSize: '9.5px',
-                  fontWeight: '700',
-                  background: t.status.bg,
-                  color: t.status.color,
-                  whiteSpace: 'nowrap',
-                  flexShrink: '0',
-                },
-                `${t.status.icon}${t.status.shortLabel}`
-              ),
+              h('span', {
+                width: '6px',
+                height: '6px',
+                borderRadius: '50%',
+                background: dotColor,
+                flexShrink: '0',
+              }),
               h(
                 'span',
                 {
                   flex: '1',
-                  fontSize: '9.5px',
-                  color: isOffline ? '#ffe4e6' : '#cbd5e1',
+                  fontSize: '10.5px',
+                  color: t.isCurrentTab ? '#e4e4e7' : '#a1a1aa',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 },
                 `${t.title || '对话'}${apText}`
               ),
-              isOffline
-                ? dismissBtn
-                : !t.isCurrentTab
-                ? h(
-                    'span',
-                    {
-                      fontSize: '9.5px',
-                      color: 'rgba(148, 163, 184, 0.75)',
-                      flexShrink: '0',
-                    },
-                    '↗'
-                  )
-                : null,
+              h(
+                'span',
+                {
+                  fontSize: '10px',
+                  color: isWarnStatus ? '#fcd34d' : '#71717a',
+                  flexShrink: '0',
+                  whiteSpace: 'nowrap',
+                },
+                t.isCurrentTab
+                  ? '本页'
+                  : isWarnStatus
+                  ? `${t.status.shortLabel} ↗`
+                  : '↗'
+              ),
             ],
             {
               title: `[账号 #${acc.index} · ${slotLabel}] ${t.status.label} | ${
                 t.title || '对话'
               }${t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''}${
-                t.isCurrentTab
-                  ? ''
-                  : isOffline
-                  ? '（点击重新打开该对话，点 × 确认已关闭并移除）'
-                  : '（点击直接切换到该 Tab）'
+                t.isCurrentTab ? '' : '（点击直接切换到该 Tab）'
               }`,
             }
           );
+
           if (!t.isCurrentTab) {
             tabLine.addEventListener('mouseenter', () => {
-              tabLine.style.background = isOffline
-                ? 'rgba(225, 29, 72, 0.28)'
-                : 'rgba(56, 189, 248, 0.24)';
+              tabLine.style.background = 'rgba(255, 255, 255, 0.05)';
+              if (tabLine.children[1]) tabLine.children[1].style.color = '#fafafa';
             });
             tabLine.addEventListener('mouseleave', () => {
-              tabLine.style.background = baseTabBg;
+              tabLine.style.background = 'transparent';
+              if (tabLine.children[1]) tabLine.children[1].style.color = '#a1a1aa';
             });
             tabLine.addEventListener('click', (e) => {
               e.stopPropagation();
-              if (isOffline) {
-                openOfflineTabUrl(t, acc);
-              } else {
-                requestFocusTab(t.tabId);
-              }
+              requestFocusTab(t.tabId);
             });
           }
+
           // 支持单账号内拖拽对齐浏览器标签栏顺序
           if (accTabs.length > 1) {
             tabLine.draggable = true;
@@ -5271,7 +4856,7 @@
                   JSON.stringify({ accIdx: acc.index, tabId: t.tabId })
                 );
               } catch {}
-              tabLine.style.opacity = '0.55';
+              tabLine.style.opacity = '0.5';
             });
             tabLine.addEventListener('dragend', () => {
               tabLine.style.opacity = '';
@@ -5280,7 +4865,7 @@
             tabLine.addEventListener('dragover', (e) => {
               e.preventDefault();
               e.stopPropagation();
-              tabLine.style.outline = '1px solid rgba(56, 189, 248, 0.85)';
+              tabLine.style.outline = '1px solid rgba(96, 165, 250, 0.7)';
             });
             tabLine.addEventListener('dragleave', () => {
               tabLine.style.outline = '';
@@ -5303,13 +4888,29 @@
         row.appendChild(tabStrip);
       }
 
+      // 点击账号行后就地手风琴展开详情与操作按钮
+      if (isSelected) {
+        const inlineDetail = document.createElement('div');
+        inlineDetail.setAttribute(UI_ATTR, `acc-detail-${acc.index}`);
+        Object.assign(inlineDetail.style, {
+          marginTop: '4px',
+          paddingTop: '6px',
+          borderTop: '1px solid rgba(255, 255, 255, 0.07)',
+          boxSizing: 'border-box',
+        });
+        renderAccountDetailInto(inlineDetail, acc, true);
+        row.appendChild(inlineDetail);
+      }
+
       row.addEventListener('mouseenter', () => {
+        if (!isCurrent) row.style.background = 'rgba(255, 255, 255, 0.045)';
         if (isDraggingUI || selectedDetailAccountIdx !== null) return;
         activeHoverAccountIdx = acc.index;
         renderTooltipForAccount(acc, row);
       });
 
       row.addEventListener('mouseleave', () => {
+        row.style.background = baseCardBg;
         if (activeHoverAccountIdx === acc.index) {
           hideTooltip();
         }
@@ -5318,7 +4919,6 @@
       accountsListEl.appendChild(row);
     }
 
-    renderDetailDrawer();
     if (!uiLayoutState.collapsed && !isDraggingUI) {
       window.requestAnimationFrame(() => applyUIPosition(false));
     }
@@ -5339,7 +4939,6 @@
     handleEl.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
       if (!onTap && isMobileDrawerActive()) return;
-      // 忽略点击在内部按钮上的事件（仅针对展开顶栏）
       if (e.target && e.target !== handleEl && e.target.closest('button') && !onTap) return;
 
       pointerId = e.pointerId;
@@ -5441,7 +5040,7 @@
       inset: '0',
       zIndex: '2147483646',
       display: 'none',
-      background: 'rgba(2, 6, 23, 0.56)',
+      background: 'rgba(9, 9, 11, 0.56)',
       backdropFilter: 'blur(2px)',
       WebkitTapHighlightColor: 'transparent',
     });
@@ -5459,7 +5058,7 @@
       top: `${uiLayoutState.top}px`,
       left: '0px',
       zIndex: '2147483647',
-      fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
+      fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       boxSizing: 'border-box',
     });
 
@@ -5470,13 +5069,13 @@
       position: 'fixed',
       zIndex: '2147483647',
       display: 'none',
-      width: '248px',
-      padding: '10px 11px',
-      borderRadius: '11px',
-      background: 'rgba(15, 23, 42, 0.96)',
-      backdropFilter: 'blur(10px)',
-      border: '1px solid rgba(255, 255, 255, 0.14)',
-      boxShadow: '0 10px 28px rgba(0, 0, 0, 0.45)',
+      width: '240px',
+      padding: '9px 11px',
+      borderRadius: '10px',
+      background: 'rgba(24, 24, 27, 0.96)',
+      backdropFilter: 'blur(12px)',
+      border: '1px solid rgba(255, 255, 255, 0.1)',
+      boxShadow: '0 12px 30px rgba(0, 0, 0, 0.52)',
       fontFamily: 'system-ui, -apple-system, sans-serif',
       pointerEvents: 'none',
       boxSizing: 'border-box',
@@ -5484,28 +5083,28 @@
     document.body.appendChild(tip);
     tooltipEl = tip;
 
-    // 1. 折叠态胶囊（贴边小胶囊：整颗可拖、轻点展开）
+    // 1. 折叠态静默胶囊（整颗可拖、轻点展开）
     const pill = document.createElement('div');
     pill.setAttribute(UI_ATTR, 'collapsed-pill');
     pill.title = '按住拖动位置，轻点展开面板';
     Object.assign(pill.style, {
       display: uiLayoutState.collapsed ? 'flex' : 'none',
       alignItems: 'center',
-      gap: '4px',
-      padding: '4px 6px',
-      minHeight: '30px',
+      gap: '6px',
+      padding: '5px 11px',
+      minHeight: '28px',
       maxWidth: 'calc(100vw - 16px)',
       borderRadius: '999px',
-      background: 'rgba(18, 19, 24, 0.9)',
-      backdropFilter: 'blur(8px)',
-      border: '1px solid rgba(255, 255, 255, 0.2)',
-      boxShadow: '0 4px 14px rgba(0, 0, 0, 0.46)',
+      background: 'rgba(24, 24, 27, 0.94)',
+      backdropFilter: 'blur(10px)',
+      border: '1px solid rgba(255, 255, 255, 0.12)',
+      boxShadow: '0 6px 20px rgba(0, 0, 0, 0.45)',
       cursor: 'pointer',
       boxSizing: 'border-box',
       WebkitTapHighlightColor: 'transparent',
     });
 
-    // 2. 展开态面板
+    // 2. 展开态静默面板（方案 D）
     const expanded = document.createElement('div');
     expanded.setAttribute(UI_ATTR, 'expanded-box');
     Object.assign(expanded.style, {
@@ -5513,186 +5112,206 @@
       display: uiLayoutState.collapsed ? 'none' : 'flex',
       flexDirection: 'column',
       alignItems: 'stretch',
-      gap: '6px',
-      padding: '7px',
-      borderRadius: '13px',
-      background: 'rgba(18, 19, 24, 0.9)',
-      backdropFilter: 'blur(10px)',
-      border: '1px solid rgba(255, 255, 255, 0.14)',
-      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.46)',
+      gap: '8px',
+      padding: '10px',
+      borderRadius: '12px',
+      background: 'rgba(24, 24, 27, 0.94)',
+      backdropFilter: 'blur(12px)',
+      border: '1px solid rgba(255, 255, 255, 0.09)',
+      boxShadow: '0 14px 36px rgba(0, 0, 0, 0.52)',
       width: `${clampPanelWidth(uiLayoutState.width)}px`,
       maxHeight: 'calc(100dvh - 16px)',
       overflowY: 'auto',
       overscrollBehavior: 'contain',
       boxSizing: 'border-box',
+      color: '#e4e4e7',
     });
 
-    // 顶栏（手机端大热区拖拽 + 折叠按钮）
+    // 顶栏（极简拖拽标题 + 三个无底色 Ghost 图标/操作按钮）
     const headerBar = document.createElement('div');
     headerBar.setAttribute(UI_ATTR, 'header');
     Object.assign(headerBar.style, {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: '4px',
-      minHeight: '28px',
-      padding: '1px 2px',
+      gap: '6px',
+      minHeight: '24px',
       cursor: 'grab',
     });
 
-    const dragTitle = document.createElement('div');
-    dragTitle.setAttribute(UI_ATTR, 'drag-title');
-    dragTitle.textContent = `⋮⋮ 当前 #${getAccountIndex()}`;
-    Object.assign(dragTitle.style, {
+    const brandWrap = document.createElement('div');
+    Object.assign(brandWrap.style, {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '5px',
       flex: '1',
-      color: 'rgba(248, 250, 252, 0.9)',
-      fontSize: '11.5px',
-      fontWeight: '700',
-      lineHeight: '26px',
-      paddingLeft: '2px',
-      whiteSpace: 'nowrap',
+      minWidth: '0',
       pointerEvents: 'none',
     });
 
-    const collapseBtn = document.createElement('button');
-    collapseBtn.type = 'button';
-    collapseBtn.setAttribute(UI_ATTR, 'collapse-btn');
-    collapseBtn.textContent = '—';
-    collapseBtn.title = '折叠悬浮面板为贴边小胶囊（所有页面同步）';
-    Object.assign(collapseBtn.style, {
-      width: '28px',
-      height: '26px',
-      padding: '0',
-      borderRadius: '7px',
+    const gripEl = h('span', { color: '#52525b', fontSize: '11px', letterSpacing: '-1px' }, '⋮⋮');
+    const dragTitle = document.createElement('span');
+    dragTitle.setAttribute(UI_ATTR, 'drag-title');
+    dragTitle.textContent = 'Gemini 助手';
+    Object.assign(dragTitle.style, {
+      color: '#fafafa',
+      fontSize: '12px',
+      fontWeight: '600',
+      whiteSpace: 'nowrap',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+    });
+    brandWrap.appendChild(gripEl);
+    brandWrap.appendChild(dragTitle);
+
+    const ghostBtnBase = {
+      height: '24px',
+      padding: '0 7px',
+      borderRadius: '6px',
       border: 'none',
-      color: '#ffffff',
-      fontSize: '13px',
-      fontWeight: '700',
-      background: 'rgba(255, 255, 255, 0.14)',
+      background: 'transparent',
+      color: '#a1a1aa',
+      fontSize: '11px',
+      fontWeight: '500',
+      fontFamily: 'inherit',
       cursor: 'pointer',
-      display: 'flex',
+      display: 'inline-flex',
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: '0',
+      whiteSpace: 'nowrap',
+      transition: 'background 0.14s ease, color 0.14s ease',
       userSelect: 'none',
       WebkitTapHighlightColor: 'transparent',
-    });
-    collapseBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      setCollapsed(true);
-    });
+    };
 
     const newChatBtn = document.createElement('button');
     newChatBtn.type = 'button';
     newChatBtn.setAttribute(UI_ATTR, 'new-chat-btn');
     newChatBtn.textContent = '+ 新对话';
     newChatBtn.title = '为当前页面账号打开新对话页面 (/app)';
-    Object.assign(newChatBtn.style, {
-      height: '26px',
-      padding: '0 8px',
-      borderRadius: '7px',
-      border: 'none',
-      color: '#ffffff',
-      fontSize: '11px',
-      fontWeight: '700',
-      background: '#2563eb',
-      cursor: 'pointer',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: '0',
-      whiteSpace: 'nowrap',
-      userSelect: 'none',
-      WebkitTapHighlightColor: 'transparent',
-    });
+    Object.assign(newChatBtn.style, ghostBtnBase);
+    bindGhostButtonHover(newChatBtn);
     newChatBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       openNewChatForAccount(getAccountIndex(), getAccountPrefix());
     });
 
-    headerBar.appendChild(dragTitle);
-    headerBar.appendChild(newChatBtn);
-    headerBar.appendChild(collapseBtn);
+    const refreshAllBtn = document.createElement('button');
+    refreshAllBtn.type = 'button';
+    refreshAllBtn.setAttribute(UI_ATTR, 'refresh-all-btn');
+    refreshAllBtn.textContent = '↻';
+    refreshAllBtn.title = '立即刷新全部已打开账号额度';
+    Object.assign(refreshAllBtn.style, ghostBtnBase, { width: '24px', padding: '0', fontSize: '12px' });
+    bindGhostButtonHover(refreshAllBtn);
+    refreshAllBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      refreshUsage(true, true);
+    });
 
-    const baseBtnStyle = {
-      width: '100%',
-      padding: '6px 8px',
-      borderRadius: '8px',
-      border: 'none',
-      color: '#ffffff',
-      fontSize: '11px',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
-      fontWeight: '600',
-      cursor: 'pointer',
-      transition: 'background 0.2s ease, opacity 0.15s ease',
-      userSelect: 'none',
-      whiteSpace: 'nowrap',
-      textAlign: 'center',
-      lineHeight: '1.25',
-      boxSizing: 'border-box',
-      WebkitTapHighlightColor: 'transparent',
-    };
+    const collapseBtn = document.createElement('button');
+    collapseBtn.type = 'button';
+    collapseBtn.setAttribute(UI_ATTR, 'collapse-btn');
+    collapseBtn.textContent = '—';
+    collapseBtn.title = '折叠悬浮面板为贴边静默胶囊（所有页面同步）';
+    Object.assign(collapseBtn.style, ghostBtnBase, { width: '24px', padding: '0', fontSize: '12px' });
+    bindGhostButtonHover(collapseBtn);
+    collapseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCollapsed(true);
+    });
 
-    // 顶部单行并排显示当前页面账号的 5h 与周额度（点击刷新所有账号额度）
-    const curUsageRow = document.createElement('div');
-    curUsageRow.setAttribute(UI_ATTR, 'current-usage-row');
-    Object.assign(curUsageRow.style, {
+    const headerActions = h('div', { display: 'flex', alignItems: 'center', gap: '2px' }, [
+      newChatBtn,
+      refreshAllBtn,
+      collapseBtn,
+    ]);
+    headerBar.appendChild(brandWrap);
+    headerBar.appendChild(headerActions);
+
+    // 静默开关卡片（自动允许 + 自动续跑）
+    const switchCard = document.createElement('div');
+    switchCard.setAttribute(UI_ATTR, 'switch-card');
+    Object.assign(switchCard.style, {
       display: 'flex',
-      alignItems: 'center',
-      gap: '5px',
-      width: '100%',
+      flexDirection: 'column',
+      gap: '6px',
+      padding: '7px 9px',
+      borderRadius: '8px',
+      background: 'rgba(255, 255, 255, 0.03)',
+      border: '1px solid rgba(255, 255, 255, 0.06)',
+      boxSizing: 'border-box',
     });
 
-    const curUsageBtnStyle = {
-      ...baseBtnStyle,
-      width: 'auto',
-      flex: '1',
-      padding: '6px 5px',
-      fontSize: '10.5px',
-      fontWeight: '700',
-      overflow: 'hidden',
-      textOverflow: 'ellipsis',
-      fontVariantNumeric: 'tabular-nums',
+    const buildSwitchRow = (attrName, labelText, tooltipText) => {
+      const rowBtn = document.createElement('button');
+      rowBtn.type = 'button';
+      rowBtn.setAttribute(UI_ATTR, attrName);
+      rowBtn.title = tooltipText;
+      Object.assign(rowBtn.style, {
+        width: '100%',
+        padding: '1px 0',
+        border: 'none',
+        background: 'transparent',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px',
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+        textAlign: 'left',
+        WebkitTapHighlightColor: 'transparent',
+      });
+      const leftWrap = h('span', {
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: '6px',
+        minWidth: '0',
+        flex: '1',
+      });
+      const labelEl = h(
+        'span',
+        { fontSize: '11px', fontWeight: '500', color: '#d4d4d8', flexShrink: '0' },
+        labelText
+      );
+      const metaEl = h(
+        'span',
+        {
+          fontSize: '10px',
+          color: '#71717a',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        },
+        '--'
+      );
+      leftWrap.appendChild(labelEl);
+      leftWrap.appendChild(metaEl);
+
+      const swEl = createQuietSwitch();
+      rowBtn.appendChild(leftWrap);
+      rowBtn.appendChild(swEl);
+      return { rowBtn, metaEl, swEl };
     };
 
-    const cur5hBtn = document.createElement('button');
-    cur5hBtn.type = 'button';
-    cur5hBtn.setAttribute(UI_ATTR, 'current-usage-5h');
-    cur5hBtn.title = '当前页面账号 5 小时额度（点击立即刷新全部账号额度）';
-    Object.assign(cur5hBtn.style, curUsageBtnStyle, { background: '#475569' });
-    cur5hBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      refreshUsage(true, true);
-    });
-
-    const curWeekBtn = document.createElement('button');
-    curWeekBtn.type = 'button';
-    curWeekBtn.setAttribute(UI_ATTR, 'current-usage-week');
-    curWeekBtn.title = '当前页面账号周额度与重置时间（点击立即刷新全部账号额度）';
-    Object.assign(curWeekBtn.style, curUsageBtnStyle, { background: '#475569' });
-    curWeekBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      refreshUsage(true, true);
-    });
-
-    curUsageRow.appendChild(cur5hBtn);
-    curUsageRow.appendChild(curWeekBtn);
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute(UI_ATTR, 'toggle');
-    btn.title = '点击切换当前标签页自动允许与定时刷新开关（快捷键：Alt + Shift + A）';
-    Object.assign(btn.style, baseBtnStyle);
-    btn.addEventListener('click', (e) => {
+    const autoRow = buildSwitchRow(
+      'toggle',
+      '自动允许',
+      '点击切换当前标签页自动允许与定时刷新开关（快捷键：Alt + Shift + A）'
+    );
+    autoRow.rowBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       setEnabled(!enabled);
     });
 
-    const apBtn = document.createElement('button');
-    apBtn.type = 'button';
-    apBtn.setAttribute(UI_ATTR, 'autopilot');
-    Object.assign(apBtn.style, baseBtnStyle, { background: '#0f766e' });
-    apBtn.addEventListener('click', (e) => {
+    const apRow = buildSwitchRow(
+      'autopilot',
+      '自动续跑',
+      '点击切换当前 Tab 的 Autopilot 哨兵自动续跑'
+    );
+    apRow.rowBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (
         autopilotEnabled &&
@@ -5704,72 +5323,66 @@
       }
     });
 
-    // 多账号额度区域
-    const accSectionHeader = document.createElement('div');
-    accSectionHeader.setAttribute(UI_ATTR, 'accounts-header');
-    accSectionHeader.textContent = '账号额度 (1)';
-    Object.assign(accSectionHeader.style, {
-      fontSize: '10px',
-      fontWeight: '700',
-      color: 'rgba(148, 163, 184, 0.95)',
-      padding: '2px 2px 0 2px',
+    switchCard.appendChild(autoRow.rowBtn);
+    switchCard.appendChild(apRow.rowBtn);
+
+    // 账号分区栏（左：纯文本计数；右：单按钮循环切换排序）
+    const sectionBar = document.createElement('div');
+    Object.assign(sectionBar.style, {
       display: 'flex',
-      justifyContent: 'space-between',
       alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '6px',
+      padding: '0 2px',
     });
 
-    const sortBar = document.createElement('div');
-    sortBar.setAttribute(UI_ATTR, 'sort-bar');
-    Object.assign(sortBar.style, {
-      display: 'flex',
-      alignItems: 'center',
-      gap: '4px',
-      width: '100%',
+    const accSectionHeader = document.createElement('div');
+    accSectionHeader.setAttribute(UI_ATTR, 'accounts-header');
+    Object.assign(accSectionHeader.style, {
+      fontSize: '10.5px',
+      fontWeight: '500',
+      color: '#71717a',
+      whiteSpace: 'nowrap',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
     });
-    for (const m of SORT_MODES) {
-      const sBtn = document.createElement('button');
-      sBtn.type = 'button';
-      sBtn.textContent = m.label;
-      sBtn.title = m.title;
-      sBtn.setAttribute('data-sort-mode', m.key);
-      Object.assign(sBtn.style, {
-        flex: '1',
-        padding: '3px 4px',
-        borderRadius: '6px',
-        fontSize: '10px',
-        fontWeight: '700',
-        cursor: 'pointer',
-        transition: 'background 0.15s ease, color 0.15s ease',
-        userSelect: 'none',
-        WebkitTapHighlightColor: 'transparent',
-      });
-      sBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setAccountSortMode(m.key);
-      });
-      sortBar.appendChild(sBtn);
-    }
+
+    const sortCycleBtn = document.createElement('button');
+    sortCycleBtn.type = 'button';
+    sortCycleBtn.setAttribute(UI_ATTR, 'sort-cycle-btn');
+    Object.assign(sortCycleBtn.style, {
+      border: 'none',
+      background: 'transparent',
+      color: '#a1a1aa',
+      fontSize: '10.5px',
+      fontWeight: '500',
+      fontFamily: 'inherit',
+      padding: '2px 5px',
+      borderRadius: '5px',
+      cursor: 'pointer',
+      flexShrink: '0',
+      transition: 'background 0.14s ease, color 0.14s ease',
+      userSelect: 'none',
+      WebkitTapHighlightColor: 'transparent',
+    });
+    bindGhostButtonHover(sortCycleBtn, 'rgba(255, 255, 255, 0.06)');
+    sortCycleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      cycleAccountSortMode();
+    });
+
+    sectionBar.appendChild(accSectionHeader);
+    sectionBar.appendChild(sortCycleBtn);
 
     const accList = document.createElement('div');
     accList.setAttribute(UI_ATTR, 'accounts-list');
     Object.assign(accList.style, {
       display: 'flex',
       flexDirection: 'column',
-      gap: '4px',
+      gap: '5px',
     });
-
-    // 点击账号行后展开的内置详情抽屉（手机友好）
-    const detailDrawer = document.createElement('div');
-    detailDrawer.setAttribute(UI_ATTR, 'detail-drawer');
-    Object.assign(detailDrawer.style, {
-      display: 'none',
-      padding: '8px',
-      borderRadius: '9px',
-      background: 'rgba(15, 23, 42, 0.92)',
-      border: '1px solid rgba(56, 189, 248, 0.28)',
-      boxSizing: 'border-box',
-    });
-    detailDrawer.addEventListener('click', (e) => {
+    // 事件委托处理就地展开详情中的账号操作按钮
+    accList.addEventListener('click', (e) => {
       const target = e.target?.closest?.('button[data-acc-action]');
       if (!target) return;
       e.stopPropagation();
@@ -5790,13 +5403,9 @@
     });
 
     expanded.appendChild(headerBar);
-    expanded.appendChild(curUsageRow);
-    expanded.appendChild(btn);
-    expanded.appendChild(apBtn);
-    expanded.appendChild(accSectionHeader);
-    expanded.appendChild(sortBar);
+    expanded.appendChild(switchCard);
+    expanded.appendChild(sectionBar);
     expanded.appendChild(accList);
-    expanded.appendChild(detailDrawer);
 
     container.appendChild(pill);
     container.appendChild(expanded);
@@ -5894,19 +5503,21 @@
     headerBarEl = headerBar;
     dragTitleEl = dragTitle;
     newChatBtnEl = newChatBtn;
+    refreshAllBtnEl = refreshAllBtn;
     collapseBtnEl = collapseBtn;
     resizeLeftHandleEl = resizeLeft;
     resizeRightHandleEl = resizeRight;
-    currentFiveHourBtn = cur5hBtn;
-    currentWeeklyBtn = curWeekBtn;
-    toggleBtn = btn;
-    autopilotBtn = apBtn;
+    toggleBtn = autoRow.rowBtn;
+    toggleMetaEl = autoRow.metaEl;
+    toggleSwitchEl = autoRow.swEl;
+    autopilotBtn = apRow.rowBtn;
+    autopilotMetaEl = apRow.metaEl;
+    autopilotSwitchEl = apRow.swEl;
     accountsHeaderEl = accSectionHeader;
-    sortBarEl = sortBar;
+    sortCycleBtnEl = sortCycleBtn;
     accountsListEl = accList;
-    detailDrawerEl = detailDrawer;
 
-    // 防止手机端轻点折叠胶囊后，浏览器延迟派发的穿透 click 误点到展开面板右上角的 ↗ / — 按钮
+    // 防止手机端轻点折叠胶囊后，浏览器延迟派发的穿透 click 误点到展开面板顶部按钮
     pill.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -5958,7 +5569,6 @@
         resetAutopilotState('菜单手动重置')
       );
       GM_registerMenuCommand('手动刷新所有已打开账号额度', () => refreshUsage(true, true));
-      GM_registerMenuCommand('清除所有已失联标签页记录', () => clearAllOfflineTabs());
       GM_registerMenuCommand('清空列表中的其他账号记录', () => clearOtherAccountsFromRegistry());
       GM_registerMenuCommand('打开当前账号用量页面 (Usage)', () => {
         window.open(getUsageUrl(), '_blank', 'noopener,noreferrer');
@@ -6062,7 +5672,7 @@
       checkAutoResetRefresh();
 
       if (dragTitleEl) {
-        const expected = `⋮⋮ 当前 #${getAccountIndex()}`;
+        const expected = 'Gemini 助手';
         if (dragTitleEl.textContent !== expected) {
           dragTitleEl.textContent = expected;
         }
@@ -6187,7 +5797,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.19.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.20.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
