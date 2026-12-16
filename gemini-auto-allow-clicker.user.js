@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.20.1
+// @version      2.20.2
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测、静默极简悬浮面板以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -772,9 +772,11 @@
     fiveHourUsedPct: null,
     fiveHourRemaining: null,
     fiveHourResetUtc: null,
+    fiveHourRaw: null,
     weeklyUsedPct: null,
     weeklyRemaining: null,
     weeklyResetUtc: null,
+    weeklyRaw: null,
     updatedAt: null,
     source: '',
     lastAutoResetTriggerUtc: '',
@@ -1205,9 +1207,11 @@
         fiveHourUsedPct: null,
         fiveHourRemaining: null,
         fiveHourResetUtc: null,
+        fiveHourRaw: null,
         weeklyUsedPct: null,
         weeklyRemaining: null,
         weeklyResetUtc: null,
+        weeklyRaw: null,
         updatedAt: null,
         error: null,
         source: '',
@@ -1272,12 +1276,16 @@
           : existing.fiveHourRemaining,
       fiveHourResetUtc:
         data.fiveHourResetUtc !== undefined ? data.fiveHourResetUtc : existing.fiveHourResetUtc,
+      fiveHourRaw:
+        data.fiveHourRaw !== undefined ? data.fiveHourRaw : existing.fiveHourRaw ?? null,
       weeklyUsedPct:
         data.weeklyUsedPct !== undefined ? data.weeklyUsedPct : existing.weeklyUsedPct,
       weeklyRemaining:
         data.weeklyRemaining !== undefined ? data.weeklyRemaining : existing.weeklyRemaining,
       weeklyResetUtc:
         data.weeklyResetUtc !== undefined ? data.weeklyResetUtc : existing.weeklyResetUtc,
+      weeklyRaw:
+        data.weeklyRaw !== undefined ? data.weeklyRaw : existing.weeklyRaw ?? null,
       updatedAt: data.updatedAt ?? existing.updatedAt ?? null,
       error: data.error !== undefined ? data.error : null,
       source: data.source ?? existing.source ?? '',
@@ -1336,9 +1344,11 @@
         fiveHourUsedPct: usageState.fiveHourUsedPct,
         fiveHourRemaining: usageState.fiveHourRemaining,
         fiveHourResetUtc: usageState.fiveHourResetUtc,
+        fiveHourRaw: usageState.fiveHourRaw,
         weeklyUsedPct: usageState.weeklyUsedPct,
         weeklyRemaining: usageState.weeklyRemaining,
         weeklyResetUtc: usageState.weeklyResetUtc,
+        weeklyRaw: usageState.weeklyRaw,
         updatedAt: usageState.updatedAt,
         error: usageState.error,
         source: usageState.source,
@@ -1833,9 +1843,11 @@
           usageState.fiveHourUsedPct = curAcc.fiveHourUsedPct ?? null;
           usageState.fiveHourRemaining = curAcc.fiveHourRemaining ?? null;
           usageState.fiveHourResetUtc = curAcc.fiveHourResetUtc ?? null;
+          usageState.fiveHourRaw = curAcc.fiveHourRaw ?? null;
           usageState.weeklyUsedPct = curAcc.weeklyUsedPct ?? null;
           usageState.weeklyRemaining = curAcc.weeklyRemaining ?? null;
           usageState.weeklyResetUtc = curAcc.weeklyResetUtc ?? null;
+          usageState.weeklyRaw = curAcc.weeklyRaw ?? null;
           usageState.updatedAt = curAcc.updatedAt;
           usageState.error = curAcc.error || null;
           usageState.source = curAcc.source || '';
@@ -2991,6 +3003,26 @@
     return info;
   }
 
+  function pickRawPoolSnapshot(pool) {
+    if (!pool || typeof pool !== 'object') return null;
+    const raw = {};
+    if (typeof pool.percentageUsed === 'number') {
+      raw.percentageUsed = pool.percentageUsed;
+    }
+    if (pool.remainingCredits !== undefined && pool.remainingCredits !== null) {
+      raw.remainingCredits = pool.remainingCredits;
+    }
+    for (const [k, v] of Object.entries(pool)) {
+      if (k === 'poolType' || k === 'gxu' || k === 'percentageUsed' || k === 'remainingCredits') {
+        continue;
+      }
+      if (typeof v === 'number' || (typeof v === 'string' && v.length <= 40)) {
+        raw[k] = v;
+      }
+    }
+    return Object.keys(raw).length > 0 ? raw : null;
+  }
+
   function parseUsagePools(info, source) {
     const byType = {};
     for (const p of info.pools) {
@@ -3008,12 +3040,14 @@
           : null,
       fiveHourRemaining: five?.remainingCredits ?? null,
       fiveHourResetUtc: five?.gxu?.windowRefreshesAt ?? null,
+      fiveHourRaw: pickRawPoolSnapshot(five),
       weeklyUsedPct:
         week && typeof week.percentageUsed === 'number'
           ? Math.round(week.percentageUsed * 10000) / 100
           : null,
       weeklyRemaining: week?.remainingCredits ?? null,
       weeklyResetUtc: week?.gxu?.windowRefreshesAt ?? null,
+      weeklyRaw: pickRawPoolSnapshot(week),
       updatedAt: Date.now(),
       source,
     };
@@ -3104,13 +3138,10 @@
     return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  function formatPct(val, compact = false) {
+  function formatPct(val) {
     if (typeof val !== 'number' || Number.isNaN(val)) return '--';
-    if (compact) {
-      return `${Math.round(val)}%`;
-    }
     const rounded = Math.round(val * 10) / 10;
-    return rounded % 1 === 0 ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+    return `${rounded.toFixed(1)}%`;
   }
 
   function formatCountdownShort(ms) {
@@ -3170,7 +3201,7 @@
       };
     }
 
-    const remPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
+    const remPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 100) / 100));
     const runMin = (remPct / 100) * CONFIG.fiveHourFullRunMinutes;
     const runMinRounded = Math.round(runMin);
 
@@ -3294,7 +3325,7 @@
       };
     }
 
-    const remPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
+    const remPct = Math.max(0, Math.min(100, Math.round((100 - usedPct) * 100) / 100));
     const remRatio = remPct / 100;
     const resetMs = resetUtc ? new Date(resetUtc).getTime() : NaN;
     const hasReset = !Number.isNaN(resetMs);
@@ -3956,10 +3987,35 @@
 
   function formatCompactPct(remPct, isLoading = false, hasError = false) {
     if (typeof remPct === 'number' && !Number.isNaN(remPct)) {
-      return `${Math.round(remPct)}%`;
+      return `${(Math.round(remPct * 10) / 10).toFixed(1)}%`;
     }
     if (isLoading) return '…';
     return hasError ? '!' : '--';
+  }
+
+  function formatRawQuotaSummary(rawObj, fallbackUsedPct, fallbackRemaining) {
+    const parts = [];
+    if (rawObj && typeof rawObj === 'object') {
+      if (typeof rawObj.percentageUsed === 'number') {
+        parts.push(`percentageUsed=${rawObj.percentageUsed}`);
+      }
+      if (rawObj.remainingCredits !== undefined && rawObj.remainingCredits !== null) {
+        parts.push(`remainingCredits=${rawObj.remainingCredits}`);
+      }
+      for (const [k, v] of Object.entries(rawObj)) {
+        if (k === 'percentageUsed' || k === 'remainingCredits') continue;
+        parts.push(`${k}=${v}`);
+      }
+    }
+    if (parts.length === 0) {
+      if (typeof fallbackUsedPct === 'number' && !Number.isNaN(fallbackUsedPct)) {
+        parts.push(`usedPct=${fallbackUsedPct}%`);
+      }
+      if (fallbackRemaining !== undefined && fallbackRemaining !== null) {
+        parts.push(`remainingCredits=${fallbackRemaining}`);
+      }
+    }
+    return parts.length > 0 ? parts.join(' · ') : '无原始数据';
   }
 
   function getStatusDotColor(group) {
@@ -4492,6 +4548,35 @@
       ]),
     ];
 
+    const raw5hText = formatRawQuotaSummary(
+      acc.fiveHourRaw,
+      acc.fiveHourUsedPct,
+      acc.fiveHourRemaining
+    );
+    const rawWeekText = formatRawQuotaSummary(
+      acc.weeklyRaw,
+      acc.weeklyUsedPct,
+      acc.weeklyRemaining
+    );
+    rows.push(
+      h(
+        'div',
+        {
+          marginTop: '3px',
+          paddingTop: '3px',
+          borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+          fontSize: '9.5px',
+          color: '#71717a',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          wordBreak: 'break-all',
+        },
+        [
+          h('div', null, `原始 5h: ${raw5hText}`),
+          h('div', null, `原始 周: ${rawWeekText}`),
+        ]
+      )
+    );
+
     if (acc.error) {
       rows.push(
         h('div', { color: '#fca5a5', marginTop: '2px' }, `异常：${acc.error}`)
@@ -4767,31 +4852,53 @@
           textOverflow: 'ellipsis',
         },
         [
-          h('span', null, [
-            h('span', { color: '#71717a', fontSize: '9.5px' }, '5h '),
-            h(
-              'span',
-              {
-                color: getMutedQuotaTextColor(eval5h.remPct, Boolean(acc.error)),
-                fontWeight: '600',
-              },
-              formatCompactPct(eval5h.remPct, isLoading, Boolean(acc.error))
-            ),
-            reset5hText ? h('span', { color: '#71717a', fontSize: '9.5px' }, reset5hText) : null,
-          ]),
+          h(
+            'span',
+            null,
+            [
+              h('span', { color: '#71717a', fontSize: '9.5px' }, '5h '),
+              h(
+                'span',
+                {
+                  color: getMutedQuotaTextColor(eval5h.remPct, Boolean(acc.error)),
+                  fontWeight: '600',
+                },
+                formatCompactPct(eval5h.remPct, isLoading, Boolean(acc.error))
+              ),
+              reset5hText ? h('span', { color: '#71717a', fontSize: '9.5px' }, reset5hText) : null,
+            ],
+            {
+              title: `5h 原始数据：${formatRawQuotaSummary(
+                acc.fiveHourRaw,
+                acc.fiveHourUsedPct,
+                acc.fiveHourRemaining
+              )}`,
+            }
+          ),
           h('span', { color: '#3f3f46' }, '|'),
-          h('span', null, [
-            h('span', { color: '#71717a', fontSize: '9.5px' }, '周 '),
-            h(
-              'span',
-              {
-                color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(acc.error)),
-                fontWeight: '600',
-              },
-              formatCompactPct(evalWeek.remPct, isLoading, Boolean(acc.error))
-            ),
-            resetWeekText ? h('span', { color: '#71717a', fontSize: '9.5px' }, resetWeekText) : null,
-          ]),
+          h(
+            'span',
+            null,
+            [
+              h('span', { color: '#71717a', fontSize: '9.5px' }, '周 '),
+              h(
+                'span',
+                {
+                  color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(acc.error)),
+                  fontWeight: '600',
+                },
+                formatCompactPct(evalWeek.remPct, isLoading, Boolean(acc.error))
+              ),
+              resetWeekText ? h('span', { color: '#71717a', fontSize: '9.5px' }, resetWeekText) : null,
+            ],
+            {
+              title: `周原始数据：${formatRawQuotaSummary(
+                acc.weeklyRaw,
+                acc.weeklyUsedPct,
+                acc.weeklyRemaining
+              )}`,
+            }
+          ),
         ]
       );
 
@@ -5842,7 +5949,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.20.1（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.20.2（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
