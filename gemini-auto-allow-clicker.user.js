@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.20.2
+// @version      2.21.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测、静默极简悬浮面板以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -375,8 +375,9 @@
     accountHeartbeatIntervalMs: 15 * 1000, // Tab 心跳间隔（15 秒，有 Web Locks 精确兜底无需高频轮询）
     closedTabGraceMs: 3500, // 关页/刷新宽限 3.5 秒（同 Tab 刷新复用 TAB_ID 不闪烁，真正关页 3.5s 内即清除）
     lockReconcileIntervalMs: 5 * 1000, // 前台 Tab 每 5 秒执行一次 0.1ms 级 Web Locks 存活对账
-    tabHeartbeatStaleMs: 3 * 60 * 1000, // 仅用于未升级旧版 Tab 的心跳兜底超时（3 分钟）
-    accountStaleTtlMs: 12 * 60 * 60 * 1000, // 未触发 pagehide 的账号记录最长保留 12 小时
+    tabHeartbeatStaleMs: 3 * 60 * 1000, // 无关闭事件且超 3 分钟无心跳时判定为浏览器节能休眠
+    sleepingTabStaleMs: 7 * 24 * 60 * 60 * 1000, // 浏览器节能休眠标签页最长保留 7 天
+    accountStaleTtlMs: 7 * 24 * 60 * 60 * 1000, // 全关留存账号记录最长保留 7 天（对齐周额度周期）
     proxyRefreshStaleMs: 2 * 60 * 1000 + 20 * 1000, // 后台账号超过 2m20s 未更新时由前台 Tab 代刷
     proxyRefreshStaggerMs: 450, // 代刷多个账号时的错峰间隔
 
@@ -912,6 +913,116 @@
     updateUsageUI(true);
   }
 
+  function isNonClosedTabRecord(tab) {
+    return Boolean(
+      tab &&
+        typeof tab === 'object' &&
+        !tab.offline &&
+        !tab.retainedClosed &&
+        typeof tab.closedAt !== 'number'
+    );
+  }
+
+  function hasOtherNonClosedTabs(tabs, excludeTabId) {
+    if (!tabs || typeof tabs !== 'object') return false;
+    for (const [oid, ot] of Object.entries(tabs)) {
+      if (oid === excludeTabId) continue;
+      if (isNonClosedTabRecord(ot)) return true;
+    }
+    return false;
+  }
+
+  function sanitizeGeminiUrl(rawUrl, fallbackUrl = '') {
+    try {
+      const parsed = new URL(String(rawUrl || ''));
+      if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'gemini.google.com') {
+        return parsed.toString();
+      }
+    } catch {}
+    return fallbackUrl;
+  }
+
+  function purgeRetainedClosedTabs(acc) {
+    if (!acc || !acc.tabs || typeof acc.tabs !== 'object') return false;
+    let purged = false;
+    for (const [tid, t] of Object.entries(acc.tabs)) {
+      if (t && typeof t === 'object' && t.retainedClosed) {
+        delete acc.tabs[tid];
+        purged = true;
+      }
+    }
+    return purged;
+  }
+
+  function finalizeClosedTabsForAccount(acc, now = Date.now()) {
+    if (!acc || !acc.tabs || typeof acc.tabs !== 'object') return false;
+    const tabs = acc.tabs;
+    let changed = false;
+
+    const hasLiveOrSleeping = Object.values(tabs).some((t) => isNonClosedTabRecord(t));
+    if (hasLiveOrSleeping) {
+      if (purgeRetainedClosedTabs(acc)) changed = true;
+      for (const [tid, t] of Object.entries(tabs)) {
+        if (!t || typeof t !== 'object') continue;
+        if (tid === TAB_ID || t.retainedClosed) continue;
+        if (typeof t.closedAt === 'number' && now - t.closedAt >= CONFIG.closedTabGraceMs) {
+          // 账号仍有其他未关闭或节能 Tab：真正关闭的 Tab 不保留
+          delete tabs[tid];
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    // 账号已无任何存活或节能 Tab：检查所有已过宽限期的关闭 Tab，仅保留最后关闭的 1 个
+    const expiredClosed = [];
+    for (const [tid, t] of Object.entries(tabs)) {
+      if (!t || typeof t !== 'object') continue;
+      if (tid === TAB_ID || t.retainedClosed) continue;
+      if (typeof t.closedAt === 'number' && now - t.closedAt >= CONFIG.closedTabGraceMs) {
+        expiredClosed.push([tid, t]);
+      }
+    }
+    if (expiredClosed.length === 0) return changed;
+
+    expiredClosed.sort((a, b) => (b[1].closedAt || 0) - (a[1].closedAt || 0));
+    const [latestTid, latestTab] = expiredClosed[0];
+
+    for (const [tid, t] of Object.entries(tabs)) {
+      if (tid === latestTid) continue;
+      if (t && typeof t === 'object' && (t.retainedClosed || expiredClosed.some(([etid]) => etid === tid))) {
+        delete tabs[tid];
+        changed = true;
+      }
+    }
+
+    if (!latestTab.retainedClosed) {
+      latestTab.retainedClosed = true;
+      if (typeof latestTab.retainedClosedAt !== 'number') {
+        latestTab.retainedClosedAt = now;
+      }
+      delete latestTab.sleeping;
+      delete latestTab.sleepingAt;
+      changed = true;
+    }
+
+    return changed;
+  }
+
+  function dismissAccountTab(accountIndex, targetTabId) {
+    if (!IS_TOP || !targetTabId) return;
+    const key = String(accountIndex);
+    const reg = readAccountRegistry();
+    const acc = reg.accounts?.[key];
+    if (!acc || !acc.tabs || !acc.tabs[targetTabId]) return;
+    delete acc.tabs[targetTabId];
+    if (Array.isArray(acc.tabOrder)) {
+      acc.tabOrder = acc.tabOrder.filter((id) => id !== targetTabId);
+    }
+    writeAccountRegistry(reg);
+    updateUsageUI(true);
+  }
+
   function pruneAccountRegistry(reg, now = Date.now()) {
     let changed = false;
     const accounts = reg.accounts || {};
@@ -925,44 +1036,54 @@
         continue;
       }
       const tabs = acc.tabs && typeof acc.tabs === 'object' ? acc.tabs : {};
-      let hadClosedTabs = false;
 
+      // 先清理损坏条目与旧版本遗留的 offline 标记
       for (const tid of Object.keys(tabs)) {
         const t = tabs[tid];
-        if (!t || typeof t !== 'object') {
+        if (!t || typeof t !== 'object' || t.offline) {
           delete tabs[tid];
           changed = true;
-          continue;
-        }
-        // 清理旧版本遗留的已关闭标签页标记
-        if (t.offline) {
-          delete tabs[tid];
-          hadClosedTabs = true;
-          changed = true;
-          continue;
-        }
-        const closedExpired =
-          typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs;
-        const heartbeatExpired =
-          tid !== TAB_ID &&
-          typeof t.lastHeartbeatAt === 'number' &&
-          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs;
-        if (closedExpired || heartbeatExpired) {
-          delete tabs[tid];
-          hadClosedTabs = true;
-          changed = true;
-          continue;
         }
       }
 
-      const remainingTabIds = Object.keys(tabs);
+      for (const tid of Object.keys(tabs)) {
+        const t = tabs[tid];
+        if (!t) continue;
+        if (tid === TAB_ID) continue;
+        if (t.retainedClosed || typeof t.closedAt === 'number') continue;
+
+        if (t.sleeping) {
+          if (typeof t.sleepingAt === 'number' && now - t.sleepingAt > CONFIG.sleepingTabStaleMs) {
+            delete tabs[tid];
+            changed = true;
+          }
+          continue;
+        }
+
+        // 未触发关闭事件但心跳超时：判定为浏览器节能策略挂起/丢弃，保留为节能态
+        if (
+          typeof t.lastHeartbeatAt === 'number' &&
+          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
+        ) {
+          t.sleeping = true;
+          if (typeof t.sleepingAt !== 'number') {
+            t.sleepingAt = now;
+          }
+          changed = true;
+        }
+      }
+
+      if (finalizeClosedTabsForAccount(acc, now)) {
+        changed = true;
+      }
+
+      const stillHasLiveOrSleeping = Object.values(tabs).some((t) => isNonClosedTabRecord(t));
       const lastSeen = Number(acc.lastSeenAt) || Number(acc.updatedAt) || 0;
 
-      // 当前 Tab 所属账号不提前清理；其余账号无存活 Tab 时立即清理
-      if (key !== curKey) {
+      // 全关账号默认保留额度与留存 Tab 信息，仅在无活跃/节能 Tab 且超长期 TTL 时清理
+      if (key !== curKey && !stillHasLiveOrSleeping) {
         const expired = lastSeen > 0 && now - lastSeen > CONFIG.accountStaleTtlMs;
-        const allClosed = remainingTabIds.length === 0 && (hadClosedTabs || expired);
-        if (allClosed || expired) {
+        if (expired) {
           delete accounts[key];
           changed = true;
         }
@@ -989,6 +1110,17 @@
     return isChatPage() ? '新对话' : path || '页面';
   }
 
+  function getCurrentTabUrl() {
+    try {
+      const origin = String(window.location.origin || '');
+      const path = String(window.location.pathname || '');
+      const search = String(window.location.search || '');
+      return `${origin}${path}${search}`.slice(0, 300);
+    } catch {
+      return '';
+    }
+  }
+
   function buildCurrentTabSnapshot(now = Date.now()) {
     const generating = isGeminiGenerating();
     const pendingAllow = pendingClicks.size > 0;
@@ -998,6 +1130,7 @@
       lastHeartbeatAt: now,
       title: getCleanTabTitle(),
       path: getCurrentPathname(),
+      url: getCurrentTabUrl(),
       isChat: isChatPage(),
       enabled: Boolean(enabled),
       autopilotEnabled: Boolean(autopilotEnabled),
@@ -1035,6 +1168,26 @@
         label: '未知状态',
         color: '#cbd5e1',
         bg: 'rgba(100, 116, 139, 0.3)',
+      };
+    }
+    if (tab.retainedClosed) {
+      return {
+        group: 'retained_closed',
+        icon: '⏸',
+        shortLabel: '已关留存',
+        label: '账号全关留存（点击可重新打开该对话）',
+        color: '#a1a1aa',
+        bg: 'rgba(113, 113, 122, 0.24)',
+      };
+    }
+    if (tab.sleeping || typeof tab.frozenAt === 'number') {
+      return {
+        group: 'sleeping',
+        icon: '🌙',
+        shortLabel: '已节能',
+        label: '浏览器节能休眠/挂起中（可能仍保留在标签栏）',
+        color: '#a5b4fc',
+        bg: 'rgba(99, 102, 241, 0.24)',
       };
     }
     if (tab.autopilotStatus === 'done') {
@@ -1143,11 +1296,10 @@
     for (const [tid, t] of Object.entries(rawTabs)) {
       if (!t || typeof t !== 'object') continue;
       if (t.offline) continue;
-      if (typeof t.closedAt === 'number' && now - t.closedAt > CONFIG.closedTabGraceMs) continue;
       if (
-        tid !== TAB_ID &&
-        typeof t.lastHeartbeatAt === 'number' &&
-        now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
+        !t.retainedClosed &&
+        typeof t.closedAt === 'number' &&
+        now - t.closedAt > CONFIG.closedTabGraceMs
       ) {
         continue;
       }
@@ -1178,13 +1330,25 @@
   }
 
   function summarizeAllTabs(accounts) {
-    const counts = { total: 0, running: 0, done: 0, paused: 0, quota: 0, stuck: 0, limit: 0 };
+    const counts = {
+      total: 0,
+      running: 0,
+      done: 0,
+      paused: 0,
+      quota: 0,
+      stuck: 0,
+      limit: 0,
+      sleeping: 0,
+      retained_closed: 0,
+    };
     const now = Date.now();
     for (const acc of accounts) {
       const tabs = getActiveTabsForAccount(acc, now);
       for (const t of tabs) {
-        counts.total += 1;
         const g = t.status.group;
+        if (g !== 'retained_closed') {
+          counts.total += 1;
+        }
         if (counts[g] !== undefined) counts[g] += 1;
       }
     }
@@ -1228,15 +1392,62 @@
     if (closing) {
       if (acc.tabs[TAB_ID]) {
         acc.tabs[TAB_ID].closedAt = now;
+        delete acc.tabs[TAB_ID].frozenAt;
+        delete acc.tabs[TAB_ID].sleeping;
+        delete acc.tabs[TAB_ID].sleepingAt;
+        delete acc.tabs[TAB_ID].retainedClosed;
+        delete acc.tabs[TAB_ID].retainedClosedAt;
       }
     } else {
       acc.lastSeenAt = now;
+      purgeRetainedClosedTabs(acc);
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
       acc.tabs[TAB_ID] = snap;
     }
 
     writeAccountRegistry(reg);
+  }
+
+  function upsertCurrentTabFrozen() {
+    if (!IS_TOP) return;
+    const now = Date.now();
+    const idx = getAccountIndex();
+    const key = String(idx);
+    const reg = readAccountRegistry();
+    pruneAccountRegistry(reg, now);
+
+    const acc = reg.accounts?.[key];
+    if (!acc || typeof acc !== 'object') return;
+    if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
+    const existing = acc.tabs[TAB_ID] || buildCurrentTabSnapshot(now);
+    existing.frozenAt = now;
+    existing.sleeping = true;
+    if (typeof existing.sleepingAt !== 'number') {
+      existing.sleepingAt = now;
+    }
+    delete existing.closedAt;
+    delete existing.retainedClosed;
+    delete existing.retainedClosedAt;
+    acc.tabs[TAB_ID] = existing;
+    writeAccountRegistry(reg);
+  }
+
+  function handlePageClosing(e) {
+    // bfcache 页面挂起（persisted === true）属于浏览器节流/缓存，并非真正关闭标签页
+    if (e && e.type === 'pagehide' && e.persisted) {
+      upsertCurrentTabFrozen();
+      return;
+    }
+    upsertCurrentTabHeartbeat(true);
+    broadcastTabClosed();
+  }
+
+  function handlePageShow(e) {
+    if (e && e.persisted) {
+      acquireTabAliveLock();
+      upsertCurrentTabHeartbeat(false);
+    }
   }
 
   function syncCurrentTabStatusIfChanged() {
@@ -1669,7 +1880,6 @@
 
     const reg = readAccountRegistry();
     const accounts = reg.accounts || {};
-    const curKey = String(getAccountIndex());
     let changed = false;
 
     for (const accKey of Object.keys(accounts)) {
@@ -1677,7 +1887,6 @@
       const tabs = acc?.tabs && typeof acc.tabs === 'object' ? acc.tabs : null;
       if (!tabs) continue;
 
-      let removedAny = false;
       for (const tid of Object.keys(tabs)) {
         if (tid === TAB_ID) {
           missingLockFirstSeenAt.delete(tid);
@@ -1686,7 +1895,6 @@
         const t = tabs[tid];
         if (!t || typeof t !== 'object') {
           delete tabs[tid];
-          removedAny = true;
           changed = true;
           continue;
         }
@@ -1700,6 +1908,20 @@
             delete t.closedAt;
             changed = true;
           }
+          if (
+            t.sleeping ||
+            typeof t.sleepingAt === 'number' ||
+            typeof t.frozenAt === 'number' ||
+            t.retainedClosed ||
+            typeof t.retainedClosedAt === 'number'
+          ) {
+            delete t.sleeping;
+            delete t.sleepingAt;
+            delete t.frozenAt;
+            delete t.retainedClosed;
+            delete t.retainedClosedAt;
+            changed = true;
+          }
           if (t.offline) {
             delete t.offline;
             delete t.offlineAt;
@@ -1709,31 +1931,29 @@
         } else if (t.offline) {
           missingLockFirstSeenAt.delete(tid);
           delete tabs[tid];
-          removedAny = true;
           changed = true;
+        } else if (t.retainedClosed || typeof t.closedAt === 'number') {
+          missingLockFirstSeenAt.delete(tid);
         } else {
-          // 锁已释放：超过宽限期后立即清除已关闭标签页记录
-          const firstMissing = missingLockFirstSeenAt.get(tid) || now;
-          if (!missingLockFirstSeenAt.has(tid)) {
-            missingLockFirstSeenAt.set(tid, firstMissing);
-          }
-          const closedElapsed =
-            typeof t.closedAt === 'number' ? now - t.closedAt : 0;
-          const missingElapsed = now - firstMissing;
-          if (
-            closedElapsed >= CONFIG.closedTabGraceMs ||
-            missingElapsed >= CONFIG.closedTabGraceMs
-          ) {
-            missingLockFirstSeenAt.delete(tid);
-            delete tabs[tid];
-            removedAny = true;
-            changed = true;
+          // 锁已释放但未触发关闭事件：判定为浏览器节能策略挂起/丢弃，保留为节能态
+          if (!t.sleeping) {
+            const firstMissing = missingLockFirstSeenAt.get(tid) || now;
+            if (!missingLockFirstSeenAt.has(tid)) {
+              missingLockFirstSeenAt.set(tid, firstMissing);
+            }
+            if (now - firstMissing >= CONFIG.closedTabGraceMs) {
+              missingLockFirstSeenAt.delete(tid);
+              t.sleeping = true;
+              if (typeof t.sleepingAt !== 'number') {
+                t.sleepingAt = now;
+              }
+              changed = true;
+            }
           }
         }
       }
 
-      if (removedAny && accKey !== curKey && Object.keys(tabs).length === 0) {
-        delete accounts[accKey];
+      if (finalizeClosedTabsForAccount(acc, now)) {
         changed = true;
       }
     }
@@ -4030,6 +4250,10 @@
         return '#f59e0b';
       case 'limit':
         return '#f87171';
+      case 'sleeping':
+        return '#818cf8';
+      case 'retained_closed':
+        return '#71717a';
       default:
         return '#6b7280';
     }
@@ -4741,7 +4965,7 @@
           (t) =>
             `${t.tabId}:${t.status.group}:${t.status.shortLabel}:${t.title || ''}:${
               t.autopilotCount || 0
-            }`
+            }:${t.sleeping ? 1 : 0}:${t.retainedClosed ? 1 : 0}`
         )
         .join(',');
       return [
@@ -4921,8 +5145,69 @@
           const slotLabel = t.isCurrentTab ? '本页' : `T${tabIdx + 1}`;
           const apText = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
           const dotColor = getStatusDotColor(t.status.group);
+          const isSleeping = t.status.group === 'sleeping';
+          const isRetainedClosed = t.status.group === 'retained_closed';
+          const isMutedTab = isSleeping || isRetainedClosed;
           const isWarnStatus =
             t.status.group === 'stuck' || t.status.group === 'quota' || t.status.group === 'limit';
+
+          const rightNodes = [
+            h(
+              'span',
+              {
+                fontSize: '10px',
+                color: isWarnStatus ? '#fcd34d' : isSleeping ? '#a5b4fc' : '#71717a',
+                flexShrink: '0',
+                whiteSpace: 'nowrap',
+              },
+              t.isCurrentTab
+                ? '本页'
+                : isRetainedClosed
+                ? '已关留存 ↗'
+                : isSleeping
+                ? '已节能 ↗'
+                : isWarnStatus
+                ? `${t.status.shortLabel} ↗`
+                : '↗'
+            ),
+          ];
+
+          if (isMutedTab && !t.isCurrentTab) {
+            const dismissBtn = h(
+              'button',
+              {
+                border: 'none',
+                background: 'transparent',
+                color: '#71717a',
+                fontSize: '11px',
+                lineHeight: '1',
+                padding: '0 2px',
+                cursor: 'pointer',
+                flexShrink: '0',
+              },
+              '×',
+              { type: 'button', title: '清除该留存标签页记录' }
+            );
+            dismissBtn.addEventListener('mouseenter', () => {
+              dismissBtn.style.color = '#f87171';
+            });
+            dismissBtn.addEventListener('mouseleave', () => {
+              dismissBtn.style.color = '#71717a';
+            });
+            dismissBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              dismissAccountTab(acc.index, t.tabId);
+            });
+            rightNodes.push(dismissBtn);
+          }
+
+          const actionHint = t.isCurrentTab
+            ? ''
+            : isRetainedClosed
+            ? '（点击重新打开该对话）'
+            : isSleeping
+            ? '（浏览器节能中，点击尝试切换，若已关闭可点右侧 × 清除）'
+            : '（点击直接切换到该 Tab）';
 
           const tabLine = h(
             'div',
@@ -4934,6 +5219,7 @@
               padding: '2px 2px',
               borderRadius: '4px',
               cursor: t.isCurrentTab ? 'default' : 'pointer',
+              opacity: isRetainedClosed ? '0.78' : '1',
               transition: 'color 0.14s ease, background 0.14s ease',
               boxSizing: 'border-box',
             },
@@ -4950,34 +5236,19 @@
                 {
                   flex: '1',
                   fontSize: '10.5px',
-                  color: t.isCurrentTab ? '#e4e4e7' : '#a1a1aa',
+                  color: t.isCurrentTab ? '#e4e4e7' : isMutedTab ? '#8b92a1' : '#a1a1aa',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 },
                 `${t.title || '对话'}${apText}`
               ),
-              h(
-                'span',
-                {
-                  fontSize: '10px',
-                  color: isWarnStatus ? '#fcd34d' : '#71717a',
-                  flexShrink: '0',
-                  whiteSpace: 'nowrap',
-                },
-                t.isCurrentTab
-                  ? '本页'
-                  : isWarnStatus
-                  ? `${t.status.shortLabel} ↗`
-                  : '↗'
-              ),
+              ...rightNodes,
             ],
             {
               title: `[账号 #${acc.index} · ${slotLabel}] ${t.status.label} | ${
                 t.title || '对话'
-              }${t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''}${
-                t.isCurrentTab ? '' : '（点击直接切换到该 Tab）'
-              }`,
+              }${t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''}${actionHint}`,
             }
           );
 
@@ -4988,11 +5259,19 @@
             });
             tabLine.addEventListener('mouseleave', () => {
               tabLine.style.background = 'transparent';
-              if (tabLine.children[1]) tabLine.children[1].style.color = '#a1a1aa';
+              if (tabLine.children[1]) {
+                tabLine.children[1].style.color = isMutedTab ? '#8b92a1' : '#a1a1aa';
+              }
             });
             tabLine.addEventListener('click', (e) => {
               e.stopPropagation();
-              requestFocusTab(t.tabId);
+              if (isRetainedClosed) {
+                const fallbackUrl = getAppUrl(acc.index, acc.prefix);
+                const targetUrl = sanitizeGeminiUrl(t.url, fallbackUrl);
+                window.open(targetUrl, '_blank', 'noopener,noreferrer');
+              } else {
+                requestFocusTab(t.tabId);
+              }
             });
           }
 
@@ -5909,12 +6188,11 @@
     upsertCurrentTabHeartbeat(false);
     void reconcileLiveTabsWithLocks(true);
 
-    const markClosing = () => {
-      upsertCurrentTabHeartbeat(true);
-      broadcastTabClosed();
-    };
-    window.addEventListener('pagehide', markClosing);
-    window.addEventListener('beforeunload', markClosing);
+    window.addEventListener('pagehide', handlePageClosing);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('beforeunload', handlePageClosing);
+    document.addEventListener('freeze', () => upsertCurrentTabFrozen());
+    document.addEventListener('resume', () => upsertCurrentTabHeartbeat(false));
 
     window.setInterval(() => {
       upsertCurrentTabHeartbeat(false);
@@ -5949,7 +6227,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.20.2（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.21.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
@@ -5957,6 +6235,35 @@
         autopilotEnabled ? `ON (${autopilotCount}/${CONFIG.autopilotMaxContinues})` : 'OFF'
       }）`
     );
+  }
+
+  if (typeof globalThis.__GEMINI_AUTO_ALLOW_TEST_HOOK__ === 'function') {
+    globalThis.__GEMINI_AUTO_ALLOW_TEST_HOOK__({
+      CONFIG,
+      readAccountRegistry,
+      writeAccountRegistry,
+      pruneAccountRegistry,
+      reconcileLiveTabsWithLocks,
+      upsertCurrentTabHeartbeat,
+      upsertCurrentTabFrozen,
+      handlePageClosing,
+      handlePageShow,
+      sanitizeGeminiUrl,
+      dismissAccountTab,
+      getActiveTabsForAccount,
+      summarizeAllTabs,
+      classifyTabRecord,
+      getSortedRegisteredAccounts,
+      removeAccountFromRegistry,
+      clearOtherAccountsFromRegistry,
+      hasOtherNonClosedTabs,
+      purgeRetainedClosedTabs,
+      getTabId: () => TAB_ID,
+      setTabId: (id) => {
+        TAB_ID = id;
+      },
+    });
+    return;
   }
 
   if (document.readyState === 'loading') {

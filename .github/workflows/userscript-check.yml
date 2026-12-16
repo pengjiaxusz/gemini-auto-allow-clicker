@@ -32,3 +32,6 @@ jobs:
 
       - name: 校验英文代码、中文注释与油猴更新元数据
         run: node scripts/check-js-lang.mjs
+
+      - name: 运行标签页留存与节能策略自动化测试
+        run: node --test tests/tab-retention.test.mjs
