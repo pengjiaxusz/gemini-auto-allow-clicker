@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.21.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测、静默极简悬浮面板以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
+// @version      2.22.0
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
 // @grant        GM_registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @grant        window.focus
 // @run-at       document-start
 // @homepageURL  https://github.com/pengjiaxusz/gemini-auto-allow-clicker
@@ -355,6 +357,7 @@
       'out of extra usage',
     ],
     chatPathPattern: /^(?:\/u\/\d+)?\/(?:app|gem)(?:\/|$)/i,
+    newChatPathPattern: /^(?:\/u\/\d+)?\/app\/?$/i,
 
     // ===== 刷新频率与跨 Tab 全局节流 =====
     normalRefreshIntervalMs: 10 * 60 * 1000, // 单 Tab 常规自动刷新间隔：10 分钟
@@ -569,8 +572,14 @@
     return Number.isInteger(n) && n > 0 ? `/u/${n}` : '/u/0';
   }
 
-  function isChatPage() {
-    return CONFIG.chatPathPattern.test(getCurrentPathname());
+  function isNewChatPage(pathname = getCurrentPathname()) {
+    return CONFIG.newChatPathPattern.test(String(pathname || ''));
+  }
+
+  function isChatPage(pathname = getCurrentPathname()) {
+    const path = String(pathname || '');
+    if (isNewChatPage(path)) return false;
+    return CONFIG.chatPathPattern.test(path);
   }
 
   function getUsageUrl(accountIndex = getAccountIndex(), storedPrefix = '') {
@@ -609,6 +618,7 @@
       autopilotStatus: 'idle',
       autopilotReason: '',
       handledSentinelKeys: [],
+      lastPath: '',
     };
     try {
       const topWin = window.top || window;
@@ -652,6 +662,7 @@
         handledSentinelKeys: Array.isArray(parsed.handledSentinelKeys)
           ? parsed.handledSentinelKeys.slice(-CONFIG.maxHandledSentinelKeys)
           : [],
+        lastPath: typeof parsed.lastPath === 'string' ? parsed.lastPath : '',
       };
     } catch {
       return defaultState;
@@ -675,6 +686,7 @@
         handledSentinelKeys: Array.isArray(stateObj.handledSentinelKeys)
           ? stateObj.handledSentinelKeys.slice(-CONFIG.maxHandledSentinelKeys)
           : [],
+        lastPath: typeof stateObj.lastPath === 'string' ? stateObj.lastPath : '',
       };
       const encoded = encodeURIComponent(JSON.stringify(payload));
       const raw = String(topWin.name || '');
@@ -697,14 +709,19 @@
   let enabled = initialTabState.enabled;
   const handledFingerprintSet = new Set(initialTabState.handledFingerprints);
 
-  // Autopilot 二态续跑状态（按 Tab 独立持久化于 window.name；旧版 blocked_human/stalled/draft_paused 自动迁移恢复）
+  let lastObservedPathname = getCurrentPathname();
+  const initialPathChanged =
+    Boolean(initialTabState.lastPath) && initialTabState.lastPath !== lastObservedPathname;
+  const shouldResetInitialPageState = !isChatPage(lastObservedPathname) || initialPathChanged;
+
+  // Autopilot 二态续跑状态（按 Tab 独立持久化于 window.name；切页或进入新对话/非对话页时自动重置显示状态）
   let autopilotEnabled = initialTabState.autopilotEnabled;
-  let autopilotCount = initialTabState.autopilotCount;
-  let autopilotLastFp = initialTabState.autopilotLastFp;
-  let autopilotSameFpCount = initialTabState.autopilotSameFpCount;
+  let autopilotCount = shouldResetInitialPageState ? 0 : initialTabState.autopilotCount;
+  let autopilotLastFp = shouldResetInitialPageState ? '' : initialTabState.autopilotLastFp;
+  let autopilotSameFpCount = shouldResetInitialPageState ? 0 : initialTabState.autopilotSameFpCount;
   let autopilotStatus =
-    initialTabState.autopilotStatus === 'done' ? 'done' : 'idle';
-  let autopilotReason = initialTabState.autopilotReason;
+    !shouldResetInitialPageState && initialTabState.autopilotStatus === 'done' ? 'done' : 'idle';
+  let autopilotReason = shouldResetInitialPageState ? '' : initialTabState.autopilotReason;
   const handledSentinelKeySet = new Set(initialTabState.handledSentinelKeys);
 
   let pendingAutopilotTimer = null;
@@ -794,11 +811,37 @@
     { key: 'weekly', label: '周额', title: '按周剩余额度从高到低排列' },
   ];
 
+  function readGmStorageRaw(key) {
+    try {
+      if (typeof GM_getValue === 'function') {
+        const val = GM_getValue(key, null);
+        if (typeof val === 'string' && val.length > 0) return val;
+        if (val && typeof val === 'object') return JSON.stringify(val);
+      }
+    } catch {}
+    return null;
+  }
+
+  function writeGmStorageRaw(key, value) {
+    try {
+      if (typeof GM_setValue === 'function') {
+        GM_setValue(key, value);
+      }
+    } catch {}
+  }
+
   function loadAccountSortMode() {
     try {
       const saved = localStorage.getItem(CONFIG.sortModeStorageKey);
       if (SORT_MODES.some((m) => m.key === saved)) return saved;
     } catch {}
+    const gmSaved = readGmStorageRaw(CONFIG.sortModeStorageKey);
+    if (SORT_MODES.some((m) => m.key === gmSaved)) {
+      try {
+        localStorage.setItem(CONFIG.sortModeStorageKey, gmSaved);
+      } catch {}
+      return gmSaved;
+    }
     return 'smart';
   }
 
@@ -806,6 +849,7 @@
     try {
       localStorage.setItem(CONFIG.sortModeStorageKey, mode);
     } catch {}
+    writeGmStorageRaw(CONFIG.sortModeStorageKey, mode);
   }
 
   let accountSortMode = loadAccountSortMode();
@@ -826,7 +870,12 @@
       autopilotStatus,
       autopilotReason,
       handledSentinelKeys: Array.from(handledSentinelKeySet),
+      lastPath: lastObservedPathname || getCurrentPathname(),
     });
+  }
+
+  if (shouldResetInitialPageState && initialTabState.lastPath !== lastObservedPathname) {
+    persistTabState();
   }
 
   function rememberHandledFingerprint(fp) {
@@ -873,24 +922,99 @@
 
   // ================== 多账号共享注册表（localStorage 跨 Tab 汇总） ==================
 
-  function readAccountRegistry() {
+  function parseAccountRegistryRaw(raw) {
+    if (!raw || typeof raw !== 'string') return null;
     try {
-      const raw = localStorage.getItem(CONFIG.multiAccountStorageKey);
-      if (!raw) return { accounts: {} };
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || typeof parsed.accounts !== 'object') {
-        return { accounts: {} };
+      if (parsed && typeof parsed === 'object' && parsed.accounts && typeof parsed.accounts === 'object') {
+        return parsed;
       }
-      return parsed;
-    } catch {
-      return { accounts: {} };
+    } catch {}
+    return null;
+  }
+
+  function readAccountRegistry() {
+    let lsReg = null;
+    try {
+      lsReg = parseAccountRegistryRaw(localStorage.getItem(CONFIG.multiAccountStorageKey));
+    } catch {}
+
+    const gmReg = parseAccountRegistryRaw(readGmStorageRaw(CONFIG.multiAccountStorageKey));
+
+    if (!lsReg && gmReg) {
+      // 重开浏览器或站点存储被清空时，自动从油猴持久化存储回填多账号额度与对话快照
+      try {
+        localStorage.setItem(CONFIG.multiAccountStorageKey, JSON.stringify(gmReg));
+      } catch {}
+      return gmReg;
     }
+
+    if (lsReg && gmReg) {
+      const lsSavedAt = Number(lsReg.savedAt) || 0;
+      const gmSavedAt = Number(gmReg.savedAt) || 0;
+      const lsCount = Object.keys(lsReg.accounts || {}).length;
+      const gmCount = Object.keys(gmReg.accounts || {}).length;
+      if (gmSavedAt > lsSavedAt || (lsCount === 0 && gmCount > 0)) {
+        try {
+          localStorage.setItem(CONFIG.multiAccountStorageKey, JSON.stringify(gmReg));
+        } catch {}
+        return gmReg;
+      }
+      return lsReg;
+    }
+
+    if (lsReg) {
+      return lsReg;
+    }
+
+    return { accounts: {} };
   }
 
   function writeAccountRegistry(reg) {
+    if (!reg || typeof reg !== 'object') return;
+    const payload = {
+      ...reg,
+      accounts: reg.accounts && typeof reg.accounts === 'object' ? reg.accounts : {},
+      savedAt: Date.now(),
+    };
+    let serialized = '';
     try {
-      localStorage.setItem(CONFIG.multiAccountStorageKey, JSON.stringify(reg));
+      serialized = JSON.stringify(payload);
+    } catch {
+      return;
+    }
+    try {
+      localStorage.setItem(CONFIG.multiAccountStorageKey, serialized);
     } catch {}
+    writeGmStorageRaw(CONFIG.multiAccountStorageKey, serialized);
+  }
+
+  function hydrateUsageStateFromRegistry() {
+    if (!IS_TOP) return false;
+    const reg = readAccountRegistry();
+    const curAcc = reg.accounts?.[String(getAccountIndex())];
+    if (!curAcc || typeof curAcc !== 'object') return false;
+    const hasPersistedQuota =
+      typeof curAcc.updatedAt === 'number' ||
+      typeof curAcc.fiveHourUsedPct === 'number' ||
+      typeof curAcc.weeklyUsedPct === 'number';
+    if (!hasPersistedQuota) return false;
+    if (usageState.updatedAt && curAcc.updatedAt && curAcc.updatedAt <= usageState.updatedAt) {
+      return false;
+    }
+    usageState.tier = curAcc.tier || '';
+    usageState.fiveHourUsedPct = curAcc.fiveHourUsedPct ?? null;
+    usageState.fiveHourRemaining = curAcc.fiveHourRemaining ?? null;
+    usageState.fiveHourResetUtc = curAcc.fiveHourResetUtc ?? null;
+    usageState.fiveHourRaw = curAcc.fiveHourRaw ?? null;
+    usageState.weeklyUsedPct = curAcc.weeklyUsedPct ?? null;
+    usageState.weeklyRemaining = curAcc.weeklyRemaining ?? null;
+    usageState.weeklyResetUtc = curAcc.weeklyResetUtc ?? null;
+    usageState.weeklyRaw = curAcc.weeklyRaw ?? null;
+    usageState.updatedAt = curAcc.updatedAt ?? null;
+    usageState.error = curAcc.error || null;
+    usageState.source = curAcc.source || '';
+    return true;
   }
 
   function reorderAccountTab(accountIndex, sourceTabId, targetTabId) {
@@ -1105,9 +1229,10 @@
     } catch {}
     const path = getCurrentPathname();
     if (/\/usage(?:\/|$)/i.test(path)) return '用量页';
+    if (isNewChatPage(path)) return '新对话';
     const appMatch = path.match(/\/(?:app|gem)\/([^/?#]+)/i);
     if (appMatch) return `对话 ${appMatch[1].slice(0, 6)}`;
-    return isChatPage() ? '新对话' : path || '页面';
+    return isChatPage(path) ? '新对话' : path || '页面';
   }
 
   function getCurrentTabUrl() {
@@ -1132,6 +1257,7 @@
       path: getCurrentPathname(),
       url: getCurrentTabUrl(),
       isChat: isChatPage(),
+      isNewChat: isNewChatPage(),
       enabled: Boolean(enabled),
       autopilotEnabled: Boolean(autopilotEnabled),
       autopilotStatus: String(autopilotStatus || 'idle'),
@@ -1147,7 +1273,9 @@
   function getTabSnapshotSig(snap) {
     return [
       snap.title,
+      snap.path || '',
       snap.isChat ? 1 : 0,
+      snap.isNewChat ? 1 : 0,
       snap.enabled ? 1 : 0,
       snap.autopilotEnabled ? 1 : 0,
       snap.autopilotStatus,
@@ -1157,6 +1285,23 @@
       snap.pendingAllow ? 1 : 0,
       snap.quotaResetLabel,
     ].join('|');
+  }
+
+  function getLastKnownConversationStatus(tab) {
+    if (!tab || typeof tab !== 'object') return '';
+    if (tab.isNewChat || isNewChatPage(tab.path)) return '新对话';
+    if (tab.isChat === false) return '非对话';
+    if (tab.autopilotStatus === 'done') return '已完成';
+    if (!tab.enabled) return '已暂停';
+    if (tab.refreshMode === 'quota_wait') {
+      return tab.quotaResetLabel ? `限额(${tab.quotaResetLabel})` : '限额';
+    }
+    if (tab.refreshMode === 'stuck_watch') return '卡住';
+    if (tab.autopilotStatus === 'limit_reached') return '达上限';
+    if (tab.generating) return '生成中';
+    if (tab.pendingAllow) return '待允许';
+    if (tab.autopilotStatus === 'pending') return '续跑中';
+    return '运行中';
   }
 
   function classifyTabRecord(tab) {
@@ -1171,23 +1316,51 @@
       };
     }
     if (tab.retainedClosed) {
+      const lastKnownLabel = getLastKnownConversationStatus(tab);
       return {
         group: 'retained_closed',
         icon: '⏸',
         shortLabel: '已关留存',
-        label: '账号全关留存（点击可重新打开该对话）',
+        lastKnownLabel,
+        label: lastKnownLabel
+          ? `账号全关留存 · 上次状态：${lastKnownLabel}（点击可重新打开该对话）`
+          : '账号全关留存（点击可重新打开该对话）',
         color: '#a1a1aa',
         bg: 'rgba(113, 113, 122, 0.24)',
       };
     }
     if (tab.sleeping || typeof tab.frozenAt === 'number') {
+      const lastKnownLabel = getLastKnownConversationStatus(tab);
       return {
         group: 'sleeping',
         icon: '🌙',
         shortLabel: '已节能',
-        label: '浏览器节能休眠/挂起中（可能仍保留在标签栏）',
+        lastKnownLabel,
+        label: lastKnownLabel
+          ? `浏览器节能休眠/挂起中 · 上次状态：${lastKnownLabel}（可能仍保留在标签栏）`
+          : '浏览器节能休眠/挂起中（可能仍保留在标签栏）',
         color: '#a5b4fc',
         bg: 'rgba(99, 102, 241, 0.24)',
+      };
+    }
+    if (tab.isNewChat || isNewChatPage(tab.path)) {
+      return {
+        group: 'paused',
+        icon: '⏸',
+        shortLabel: '新对话',
+        label: '新对话页（未启用自动允许/刷新/续跑）',
+        color: '#cbd5e1',
+        bg: 'rgba(100, 116, 139, 0.3)',
+      };
+    }
+    if (tab.isChat === false) {
+      return {
+        group: 'paused',
+        icon: '⏸',
+        shortLabel: '非对话',
+        label: '非对话页（暂停）',
+        color: '#cbd5e1',
+        bg: 'rgba(100, 116, 139, 0.3)',
       };
     }
     if (tab.autopilotStatus === 'done') {
@@ -1208,16 +1381,6 @@
         label: '已暂停',
         color: '#cbd5e1',
         bg: 'rgba(100, 116, 139, 0.34)',
-      };
-    }
-    if (tab.isChat === false) {
-      return {
-        group: 'paused',
-        icon: '⏸',
-        shortLabel: '非对话',
-        label: '非对话页（暂停）',
-        color: '#cbd5e1',
-        bg: 'rgba(100, 116, 139, 0.3)',
       };
     }
     if (tab.refreshMode === 'quota_wait') {
@@ -4022,6 +4185,12 @@
     if (!enabled) return;
 
     const onChatPage = isChatPage();
+    if (!onChatPage) {
+      const reason = isNewChatPage() ? '位于新对话页面' : '位于非对话页面';
+      clearAllPendingClicks(reason);
+      cancelPendingAutopilot(reason);
+      return;
+    }
 
     for (const root of activeRoots) {
       if (root !== document && root.host && !root.host.isConnected) {
@@ -4170,7 +4339,15 @@
       width: CONFIG.panelDefaultWidthPx,
     };
     try {
-      const raw = localStorage.getItem(CONFIG.uiPosStorageKey);
+      let raw = localStorage.getItem(CONFIG.uiPosStorageKey);
+      if (!raw) {
+        raw = readGmStorageRaw(CONFIG.uiPosStorageKey);
+        if (raw) {
+          try {
+            localStorage.setItem(CONFIG.uiPosStorageKey, raw);
+          } catch {}
+        }
+      }
       if (!raw) return fallback;
       const parsed = JSON.parse(raw);
       return {
@@ -4190,9 +4367,16 @@
   }
 
   function saveUILayoutState() {
+    let serialized = '';
     try {
-      localStorage.setItem(CONFIG.uiPosStorageKey, JSON.stringify(uiLayoutState));
+      serialized = JSON.stringify(uiLayoutState);
+    } catch {
+      return;
+    }
+    try {
+      localStorage.setItem(CONFIG.uiPosStorageKey, serialized);
     } catch {}
+    writeGmStorageRaw(CONFIG.uiPosStorageKey, serialized);
   }
 
   // 方案 D 静默配色：仅对低余量做克制着色，正常状态保持中性灰白
@@ -4499,7 +4683,8 @@
 
     let dotColor = '#6b7280';
     if (enabled) {
-      if (autopilotStatus === 'done') dotColor = '#60a5fa';
+      if (!isChatPage()) dotColor = '#71717a';
+      else if (autopilotStatus === 'done') dotColor = '#60a5fa';
       else if (refreshMode === 'stuck_watch') dotColor = '#f59e0b';
       else if (refreshMode === 'quota_wait') dotColor = '#c084fc';
       else dotColor = '#34d399';
@@ -4600,6 +4785,17 @@
       return;
     }
 
+    if (IS_TOP && !isChatPage()) {
+      const onNewChat = isNewChatPage();
+      autopilotMetaEl.textContent = onNewChat ? '新对话待机' : '非对话待机';
+      autopilotMetaEl.style.color = '#a1a1aa';
+      setQuietSwitchVisual(autopilotSwitchEl, true, '#52525b');
+      autopilotBtn.title = onNewChat
+        ? '当前为 /app 新对话页面，发送首条消息进入会话后自动启用续跑'
+        : '当前为非对话页面，自动续跑暂不启用';
+      return;
+    }
+
     switch (autopilotStatus) {
       case 'pending':
         autopilotMetaEl.textContent = `续跑中… ${autopilotCount + 1}/${CONFIG.autopilotMaxContinues}`;
@@ -4638,17 +4834,17 @@
       return;
     }
 
+    if (IS_TOP && CONFIG.enableAutoRefresh && !isChatPage()) {
+      toggleMetaEl.textContent = isNewChatPage() ? `新对话 · ${clickCount}` : `暂停 · ${clickCount}`;
+      toggleMetaEl.style.color = '#a1a1aa';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#52525b');
+      return;
+    }
+
     if (IS_TOP && CONFIG.enableAutoRefresh && autopilotStatus === 'done') {
       toggleMetaEl.textContent = '已完工停刷 ✓';
       toggleMetaEl.style.color = '#93c5fd';
       setQuietSwitchVisual(toggleSwitchEl, true, '#2563eb');
-      return;
-    }
-
-    if (IS_TOP && CONFIG.enableAutoRefresh && !isChatPage()) {
-      toggleMetaEl.textContent = `暂停 · ${clickCount}`;
-      toggleMetaEl.style.color = '#a1a1aa';
-      setQuietSwitchVisual(toggleSwitchEl, true, '#52525b');
       return;
     }
 
@@ -5163,9 +5359,13 @@
               t.isCurrentTab
                 ? '本页'
                 : isRetainedClosed
-                ? '已关留存 ↗'
+                ? t.status.lastKnownLabel && t.status.lastKnownLabel !== '运行中'
+                  ? `已关留存·${t.status.lastKnownLabel} ↗`
+                  : '已关留存 ↗'
                 : isSleeping
-                ? '已节能 ↗'
+                ? t.status.lastKnownLabel && t.status.lastKnownLabel !== '运行中'
+                  ? `已节能·${t.status.lastKnownLabel} ↗`
+                  : '已节能 ↗'
                 : isWarnStatus
                 ? `${t.status.shortLabel} ↗`
                 : '↗'
@@ -6086,6 +6286,94 @@
     });
   }
 
+  let routeChangeListenersInstalled = false;
+
+  function resetPageRuntimeState(reason = '页面切换', nextPath = getCurrentPathname()) {
+    clearAllPendingClicks(reason);
+    cancelPendingAutopilot(reason);
+    clearStuckWatch(reason);
+    autopilotCount = 0;
+    autopilotLastFp = '';
+    autopilotSameFpCount = 0;
+    autopilotStatus = 'idle';
+    autopilotReason = '';
+    autopilotSendRetryCooldownUntil = 0;
+    stuckComposerTextValue = '';
+    stuckComposerTextFirstSeenAt = 0;
+    lastObservedModelMsgSig = '';
+    lastObservedModelMsgChangedAt = 0;
+    refreshMode = 'normal';
+    refreshQueuedByGlobal = false;
+    quotaHasExactTime = false;
+    quotaResetLabel = '';
+    lastStuckDebugKey = '';
+    pendingStuckCandidate = null;
+    nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
+    lastObservedPathname = String(nextPath || '');
+    persistTabState();
+    upsertCurrentTabHeartbeat(false);
+    updateToggleUI();
+    updateAutopilotUI();
+    updateCollapsedPillUI();
+    updateUsageUI(true);
+    log(`已重置页面运行与显示状态（${reason}）`);
+  }
+
+  function handleRouteChange(trigger = 'route') {
+    if (!IS_TOP) return false;
+    const nextPath = getCurrentPathname();
+    const prevPath = lastObservedPathname;
+    if (nextPath !== prevPath) {
+      resetPageRuntimeState(`页面切换 ${prevPath || '/'} -> ${nextPath || '/'} (${trigger})`, nextPath);
+      if (isChatPage(nextPath) && enabled) {
+        scheduleScan();
+      }
+      return true;
+    }
+
+    // 防御兜底：处于新对话或非对话页时，若仍残留已完成/异常显示状态则立即清空
+    if (
+      !isChatPage(nextPath) &&
+      (autopilotStatus !== 'idle' ||
+        refreshMode !== 'normal' ||
+        pendingClicks.size > 0 ||
+        pendingAutopilotTimer !== null)
+    ) {
+      resetPageRuntimeState(
+        isNewChatPage(nextPath) ? '新对话页面状态重置' : '非对话页面状态重置',
+        nextPath
+      );
+      return true;
+    }
+    return false;
+  }
+
+  function installRouteChangeListeners() {
+    if (!IS_TOP || routeChangeListenersInstalled) return;
+    routeChangeListenersInstalled = true;
+    try {
+      const hist = window.history;
+      if (hist && typeof hist.pushState === 'function') {
+        const origPushState = hist.pushState;
+        hist.pushState = function (...args) {
+          const ret = origPushState.apply(this, args);
+          handleRouteChange('pushState');
+          return ret;
+        };
+      }
+      if (hist && typeof hist.replaceState === 'function') {
+        const origReplaceState = hist.replaceState;
+        hist.replaceState = function (...args) {
+          const ret = origReplaceState.apply(this, args);
+          handleRouteChange('replaceState');
+          return ret;
+        };
+      }
+    } catch {}
+    window.addEventListener('popstate', () => handleRouteChange('popstate'));
+    window.addEventListener('hashchange', () => handleRouteChange('hashchange'));
+  }
+
   function startAutoRefreshLoop() {
     if (!IS_TOP || !CONFIG.enableAutoRefresh) return;
 
@@ -6096,6 +6384,7 @@
     nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
 
     window.setInterval(() => {
+      handleRouteChange('poll');
       tickRafVisibilityProbe();
       syncCurrentTabStatusIfChanged();
       void reconcileLiveTabsWithLocks(false);
@@ -6124,7 +6413,12 @@
         return;
       }
 
-      if (autopilotStatus === 'done') {
+      if (!onChatPage) {
+        if (wasChatPage) {
+          const pageKind = isNewChatPage() ? '新对话页面' : '非对话页面';
+          log(`检测到已进入${pageKind}（${window.location.pathname}），自动暂停定时刷新`);
+        }
+        wasChatPage = false;
         refreshMode = 'normal';
         refreshQueuedByGlobal = false;
         quotaHasExactTime = false;
@@ -6136,11 +6430,7 @@
         return;
       }
 
-      if (!onChatPage) {
-        if (wasChatPage) {
-          log(`检测到已进入非对话页面（${window.location.pathname}），自动暂停定时刷新`);
-        }
-        wasChatPage = false;
+      if (autopilotStatus === 'done') {
         refreshMode = 'normal';
         refreshQueuedByGlobal = false;
         quotaHasExactTime = false;
@@ -6205,6 +6495,8 @@
   }
 
   function init() {
+    hydrateUsageStateFromRegistry();
+    installRouteChangeListeners();
     const rootNode = document.body || document.documentElement;
     observeRoot(rootNode);
     discoverShadowRootsInSubtree(rootNode);
@@ -6227,7 +6519,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.21.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.22.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
@@ -6258,6 +6550,37 @@
       clearOtherAccountsFromRegistry,
       hasOtherNonClosedTabs,
       purgeRetainedClosedTabs,
+      isNewChatPage,
+      isChatPage,
+      handleRouteChange,
+      resetPageRuntimeState,
+      hydrateUsageStateFromRegistry,
+      buildCurrentTabSnapshot,
+      getCleanTabTitle,
+      scanAndClick,
+      getUsageState: () => ({ ...usageState }),
+      getRuntimeState: () => ({
+        enabled,
+        autopilotEnabled,
+        autopilotStatus,
+        autopilotReason,
+        autopilotCount,
+        refreshMode,
+        lastObservedPathname,
+        pendingClicksCount: pendingClicks.size,
+      }),
+      setRuntimeStateForTest: (patch = {}) => {
+        if (typeof patch.enabled === 'boolean') enabled = patch.enabled;
+        if (typeof patch.autopilotEnabled === 'boolean') autopilotEnabled = patch.autopilotEnabled;
+        if (typeof patch.autopilotStatus === 'string') autopilotStatus = patch.autopilotStatus;
+        if (typeof patch.autopilotReason === 'string') autopilotReason = patch.autopilotReason;
+        if (typeof patch.autopilotCount === 'number') autopilotCount = patch.autopilotCount;
+        if (typeof patch.refreshMode === 'string') refreshMode = patch.refreshMode;
+        if (typeof patch.lastObservedPathname === 'string') {
+          lastObservedPathname = patch.lastObservedPathname;
+        }
+        persistTabState();
+      },
       getTabId: () => TAB_ID,
       setTabId: (id) => {
         TAB_ID = id;
