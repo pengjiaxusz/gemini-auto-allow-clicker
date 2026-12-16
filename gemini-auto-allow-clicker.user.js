@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.20.0
+// @version      2.20.1
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑（含发送校验重试与滞留自动补发）、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测、静默极简悬浮面板以及 4 模式账号排序（5档 EDF 智能防浪费/账号/5h/周额，5h 基准 120 分钟）
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -4253,29 +4253,53 @@
         `#${curIdx}`
       )
     );
+    const pill5hReset =
+      eval5h.countdownText && eval5h.countdownText !== '--' ? `·${eval5h.countdownText}` : '';
+    const pillWeekReset =
+      evalWeek.countdownText && evalWeek.countdownText !== '--' ? `·${evalWeek.countdownText}` : '';
+    const monoFont = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
     collapsedPillEl.appendChild(
       h(
         'span',
         {
-          fontSize: '11px',
-          color: getMutedQuotaTextColor(eval5h.remPct, Boolean(curAcc.error)),
+          fontSize: '10.5px',
+          fontFamily: monoFont,
           fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
         },
-        formatCompactPct(eval5h.remPct, isLoading, Boolean(curAcc.error))
+        [
+          h('span', { color: '#71717a', fontSize: '9.5px' }, '5h '),
+          h(
+            'span',
+            { color: getMutedQuotaTextColor(eval5h.remPct, Boolean(curAcc.error)), fontWeight: '600' },
+            formatCompactPct(eval5h.remPct, isLoading, Boolean(curAcc.error))
+          ),
+          pill5hReset ? h('span', { color: '#71717a', fontSize: '9.5px' }, pill5hReset) : null,
+        ]
       )
     );
     collapsedPillEl.appendChild(
-      h('span', { fontSize: '10.5px', color: '#52525b' }, '/')
+      h('span', { fontSize: '10px', color: '#3f3f46' }, '/')
     );
     collapsedPillEl.appendChild(
       h(
         'span',
         {
-          fontSize: '11px',
-          color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(curAcc.error)),
+          fontSize: '10.5px',
+          fontFamily: monoFont,
           fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
         },
-        formatCompactPct(evalWeek.remPct, isLoading, Boolean(curAcc.error))
+        [
+          h('span', { color: '#71717a', fontSize: '9.5px' }, '周 '),
+          h(
+            'span',
+            { color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(curAcc.error)), fontWeight: '600' },
+            formatCompactPct(evalWeek.remPct, isLoading, Boolean(curAcc.error))
+          ),
+          pillWeekReset ? h('span', { color: '#71717a', fontSize: '9.5px' }, pillWeekReset) : null,
+        ]
       )
     );
     if (alertFlag) {
@@ -4717,36 +4741,57 @@
           fontWeight: '600',
           color: isCurrent ? '#fafafa' : '#a1a1aa',
           whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
+          flexShrink: '0',
         },
-        `账号 #${acc.index}${isCurrent ? ' · 当前' : ''}`
+        `#${acc.index}${isCurrent ? '·当前' : ''}`
       );
+
+      const reset5hText =
+        eval5h.countdownText && eval5h.countdownText !== '--' ? ` ${eval5h.countdownText}` : '';
+      const resetWeekText =
+        evalWeek.countdownText && evalWeek.countdownText !== '--' ? ` ${evalWeek.countdownText}` : '';
 
       const metricsEl = h(
         'div',
         {
           display: 'flex',
-          alignItems: 'center',
-          gap: '5px',
-          fontSize: '11px',
-          fontWeight: '500',
+          alignItems: 'baseline',
+          justifyContent: 'flex-end',
+          gap: '6px',
+          fontSize: '10.5px',
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           fontVariantNumeric: 'tabular-nums',
-          flexShrink: '0',
+          whiteSpace: 'nowrap',
+          minWidth: '0',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
         },
         [
-          h(
-            'span',
-            { color: getMutedQuotaTextColor(eval5h.remPct, Boolean(acc.error)) },
-            formatCompactPct(eval5h.remPct, isLoading, Boolean(acc.error))
-          ),
-          h('span', { color: '#52525b' }, '/'),
-          h(
-            'span',
-            { color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(acc.error)) },
-            formatCompactPct(evalWeek.remPct, isLoading, Boolean(acc.error))
-          ),
+          h('span', null, [
+            h('span', { color: '#71717a', fontSize: '9.5px' }, '5h '),
+            h(
+              'span',
+              {
+                color: getMutedQuotaTextColor(eval5h.remPct, Boolean(acc.error)),
+                fontWeight: '600',
+              },
+              formatCompactPct(eval5h.remPct, isLoading, Boolean(acc.error))
+            ),
+            reset5hText ? h('span', { color: '#71717a', fontSize: '9.5px' }, reset5hText) : null,
+          ]),
+          h('span', { color: '#3f3f46' }, '|'),
+          h('span', null, [
+            h('span', { color: '#71717a', fontSize: '9.5px' }, '周 '),
+            h(
+              'span',
+              {
+                color: getMutedQuotaTextColor(evalWeek.remPct, Boolean(acc.error)),
+                fontWeight: '600',
+              },
+              formatCompactPct(evalWeek.remPct, isLoading, Boolean(acc.error))
+            ),
+            resetWeekText ? h('span', { color: '#71717a', fontSize: '9.5px' }, resetWeekText) : null,
+          ]),
         ]
       );
 
@@ -5797,7 +5842,7 @@
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.20.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.20.1（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
