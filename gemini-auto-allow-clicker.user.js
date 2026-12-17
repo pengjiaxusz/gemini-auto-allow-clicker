@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.22.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
+// @version      2.23.0
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
@@ -344,6 +344,42 @@
 
   const CONFIG = {
     targetLabels: new Set(['allow', '允许']),
+    dismissDialogButtonLabels: new Set([
+      '知道了',
+      '我知道了',
+      'got it',
+      'ok',
+      'dismiss',
+      'continue',
+    ]),
+    breakReminderDialogPatterns: [
+      // 简体中文：Gemini 长时间对话“休息一下”遮挡弹窗
+      {
+        id: 'take_a_break_zh_cn',
+        requiredAny: ['休息一下', '聊了好一会儿', '稍微休息一下'],
+        contextAny: ['ai 助理', 'ai助理', '不是真人', 'gemini'],
+      },
+      // 繁体中文：Gemini 长时间对话“休息一下”遮挡弹窗
+      {
+        id: 'take_a_break_zh_tw',
+        requiredAny: ['休息一下', '稍作休息', '聊了一會兒', '聊了好一會兒'],
+        contextAny: ['ai 助理', 'ai助理', '不是真人', 'gemini'],
+      },
+      // 英文：Gemini "Take a break" 长时间对话遮挡弹窗
+      {
+        id: 'take_a_break_en',
+        requiredAny: [
+          'take a break',
+          'taking a break',
+          'taking a short break',
+          'chatting with gemini for a while',
+        ],
+        contextAny: ['ai assistant', 'not a real person', 'feeling tired', 'gemini'],
+      },
+    ],
+    dialogTextMaxLength: 1200, // 遮挡弹窗文本最大匹配长度，避免误匹配整页容器
+    dialogClickDelayMinMs: 800, // 检测到遮挡弹窗后随机延迟点击下限（0.8 秒）
+    dialogClickDelayMaxMs: 1800, // 检测到遮挡弹窗后随机延迟点击上限（1.8 秒）
     stuckTriggerPhrases: [
       'are you sure you want to proceed with this action?',
       '您确定要继续执行此操作吗？',
@@ -502,6 +538,15 @@
   let tabAliveLockAcquired = false;
   let lastLockReconcileAt = 0;
   const missingLockFirstSeenAt = new Map(); // tabId -> timestamp
+
+  const DIALOG_CONTAINER_SELECTOR = [
+    '[role="dialog"]',
+    '[role="alertdialog"]',
+    '[aria-modal="true"]',
+    'mat-dialog-container',
+    'dialog[open]',
+    '.cdk-overlay-pane',
+  ].join(', ');
 
   const CARD_CONTAINER_SELECTOR = [
     '[role="dialog"]',
@@ -734,6 +779,7 @@
   let lastObservedModelMsgChangedAt = 0;
 
   let clickCount = 0;
+  let dismissedDialogCount = 0;
   let scanTimer = null;
 
   // UI 引用
@@ -856,6 +902,7 @@
 
   const clickedAt = new WeakMap();
   const pendingClicks = new Map(); // btn -> { timerId, delayMs, label }
+  const pendingDialogClicks = new Map(); // btn -> { timerId, delayMs, label, patternId }
   const observedRoots = new WeakSet();
   const activeRoots = new Set();
 
@@ -3189,11 +3236,26 @@
     updateToggleUI();
   }
 
+  function cancelPendingDialogClick(btn, reason = '') {
+    const entry = pendingDialogClicks.get(btn);
+    if (!entry) return;
+    window.clearTimeout(entry.timerId);
+    pendingDialogClicks.delete(btn);
+    if (reason) {
+      log(`已取消遮挡弹窗按钮 "${entry.label}" 的延迟点击（${reason}）`);
+    }
+    updateToggleUI();
+  }
+
   function clearAllPendingClicks(reason = '') {
-    if (pendingClicks.size === 0) return;
+    if (pendingClicks.size === 0 && pendingDialogClicks.size === 0) return;
     for (const [btn, entry] of pendingClicks.entries()) {
       window.clearTimeout(entry.timerId);
       pendingClicks.delete(btn);
+    }
+    for (const [btn, entry] of pendingDialogClicks.entries()) {
+      window.clearTimeout(entry.timerId);
+      pendingDialogClicks.delete(btn);
     }
     if (reason) {
       log(`已清理所有待执行的延迟点击（${reason}）`);
@@ -3323,6 +3385,117 @@
     }
 
     return { hasActiveAllowButton };
+  }
+
+  // ================== 遮挡提示弹窗检测与自动关闭（休息一下等） ==================
+
+  function getRandomDialogClickDelayMs() {
+    return getRandomInt(CONFIG.dialogClickDelayMinMs, CONFIG.dialogClickDelayMaxMs);
+  }
+
+  function matchBreakReminderDialogText(text) {
+    const norm = normalizeText(text);
+    if (!norm || norm.length > CONFIG.dialogTextMaxLength) return null;
+    for (const pattern of CONFIG.breakReminderDialogPatterns) {
+      const hitRequired = pattern.requiredAny.some((kw) => norm.includes(kw));
+      if (!hitRequired) continue;
+      const hitContext = pattern.contextAny.some((kw) => norm.includes(kw));
+      if (hitContext) return pattern.id;
+    }
+    return null;
+  }
+
+  function findBreakReminderDialog(btn) {
+    if (!btn || btn.nodeType !== Node.ELEMENT_NODE) return null;
+    if (btn.hasAttribute(UI_ATTR) || btn.closest?.(`[${UI_ATTR}]`)) return null;
+    if (btn.closest?.(CONVERSATION_TURN_SELECTOR)) return null;
+
+    const labels = getButtonCandidateLabels(btn);
+    const matchedLabel = labels.find((l) => CONFIG.dismissDialogButtonLabels.has(l));
+    if (!matchedLabel) return null;
+
+    const dialog = btn.closest?.(DIALOG_CONTAINER_SELECTOR);
+    if (!dialog) return null;
+    if (dialog.hasAttribute?.(UI_ATTR) || dialog.closest?.(`[${UI_ATTR}]`)) return null;
+    if (dialog.closest?.(CONVERSATION_TURN_SELECTOR)) return null;
+
+    const patternId = matchBreakReminderDialogText(dialog.textContent || '');
+    if (!patternId) return null;
+
+    return { dialog, patternId, label: matchedLabel };
+  }
+
+  function scheduleDelayedDialogDismiss(btn, matchInfo) {
+    if (pendingDialogClicks.has(btn)) return;
+
+    const label = matchInfo.label;
+    const patternId = matchInfo.patternId;
+    const delayMs = getRandomDialogClickDelayMs();
+
+    const timerId = window.setTimeout(() => {
+      pendingDialogClicks.delete(btn);
+
+      if (!enabled || refreshMode === 'quota_wait') {
+        updateToggleUI();
+        return;
+      }
+      const latestMatch = findBreakReminderDialog(btn);
+      if (!latestMatch || isInCooldown(btn) || !isClickable(btn)) {
+        log(
+          `遮挡弹窗按钮 "${label}" 在等待 ${(delayMs / 1000).toFixed(2)}s 后已消失或不可点击，跳过本次点击`
+        );
+        updateToggleUI();
+        return;
+      }
+
+      clickedAt.set(btn, Date.now());
+
+      try {
+        dispatchRobustClick(btn);
+        dismissedDialogCount += 1;
+        log(
+          `已自动关闭遮挡弹窗 "${latestMatch.label}"（类型: ${latestMatch.patternId}，随机延迟 ${(
+            delayMs / 1000
+          ).toFixed(2)}s，累计关闭 ${dismissedDialogCount} 次）`,
+          btn
+        );
+        updateToggleUI();
+        // 关闭弹窗后立即复扫，第一时间释放被遮挡的允许按钮或 Autopilot 续跑
+        scheduleScan();
+      } catch (err) {
+        console.error('[Gemini Auto Allow] 关闭遮挡弹窗失败:', err);
+        updateToggleUI();
+      }
+    }, delayMs);
+
+    pendingDialogClicks.set(btn, { timerId, delayMs, label, patternId });
+    updateToggleUI();
+    log(
+      `检测到遮挡弹窗（类型: ${patternId}），将在 ${(delayMs / 1000).toFixed(2)}s 后自动点击 "${label}"`,
+      btn
+    );
+  }
+
+  function scanAndDismissBlockingDialogs(candidates) {
+    for (const btn of Array.from(pendingDialogClicks.keys())) {
+      if (!btn.isConnected || !findBreakReminderDialog(btn) || !isClickable(btn)) {
+        cancelPendingDialogClick(btn, '遮挡弹窗已消失或不可点击');
+      }
+    }
+
+    let hasActiveBlockingDialog = pendingDialogClicks.size > 0;
+
+    for (const btn of candidates) {
+      const matchInfo = findBreakReminderDialog(btn);
+      if (!matchInfo) continue;
+      if (!isClickable(btn)) continue;
+
+      hasActiveBlockingDialog = true;
+      if (isInCooldown(btn) || pendingDialogClicks.has(btn)) continue;
+      scheduleDelayedDialogDismiss(btn, matchInfo);
+    }
+
+    return { hasActiveBlockingDialog };
   }
 
   // ================== 用量拉取与解析（支持多账号代刷） ==================
@@ -4231,6 +4404,12 @@
       }
     }
 
+    const { hasActiveBlockingDialog } = scanAndDismissBlockingDialogs(candidates);
+    if (hasActiveBlockingDialog) {
+      clearStuckWatch('检测到可关闭的休息提示弹窗');
+      return;
+    }
+
     const { hasActiveAllowButton } = scanAndClickAllowButtons(candidates);
     if (hasActiveAllowButton) {
       clearStuckWatch('检测到可点击或待点击的允许按钮');
@@ -4855,6 +5034,13 @@
         : `限额探测 · ${rem}`;
       toggleMetaEl.style.color = '#d8b4fe';
       setQuietSwitchVisual(toggleSwitchEl, true, '#7c3aed');
+      return;
+    }
+
+    if (pendingDialogClicks.size > 0) {
+      toggleMetaEl.textContent = `待关弹窗 · ${clickCount}`;
+      toggleMetaEl.style.color = '#93c5fd';
+      setQuietSwitchVisual(toggleSwitchEl, true, '#2563eb');
       return;
     }
 
@@ -6337,6 +6523,7 @@
       (autopilotStatus !== 'idle' ||
         refreshMode !== 'normal' ||
         pendingClicks.size > 0 ||
+        pendingDialogClicks.size > 0 ||
         pendingAutopilotTimer !== null)
     ) {
       resetPageRuntimeState(
@@ -6557,7 +6744,9 @@
       hydrateUsageStateFromRegistry,
       buildCurrentTabSnapshot,
       getCleanTabTitle,
+      observeRoot,
       scanAndClick,
+      findBreakReminderDialog,
       getUsageState: () => ({ ...usageState }),
       getRuntimeState: () => ({
         enabled,
@@ -6567,7 +6756,10 @@
         autopilotCount,
         refreshMode,
         lastObservedPathname,
+        clickCount,
+        dismissedDialogCount,
         pendingClicksCount: pendingClicks.size,
+        pendingDialogClicksCount: pendingDialogClicks.size,
       }),
       setRuntimeStateForTest: (patch = {}) => {
         if (typeof patch.enabled === 'boolean') enabled = patch.enabled;
