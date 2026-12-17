@@ -1,5 +1,5 @@
-// 周额度连续时间基准与单色纹理节奏条单元测试
-// 验证欠用浪费缺口、安全达标带、超支透支段与无数据降级逻辑
+// 周额度连续时间基准与单色纹理节奏条单元测试（剩余量坐标系）
+// 验证左 0% 耗尽 -> 右 100% 满额下的欠用多余剩余、安全达标带、超支透支缺口与无数据降级逻辑
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +15,7 @@ const USERSCRIPT_SOURCE = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
 
 // 从主脚本中提取周节奏评估与进度条渲染函数并在隔离沙箱中加载
 function loadPacingRuntime() {
-  const startMarker = '  // 计算周额度连续时间基准与分段节奏进度';
+  const startMarker = '  // 计算周额度连续时间基准与分段节奏进度（基于剩余量坐标系';
   const endMarker = '  function clearChildren(el) {';
   const startIdx = USERSCRIPT_SOURCE.indexOf(startMarker);
   const endIdx = USERSCRIPT_SOURCE.indexOf(endMarker);
@@ -78,7 +78,7 @@ const { evaluateWeeklyPacing, buildWeeklyPacingBar } = loadPacingRuntime();
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BASE_NOW = Date.parse('2026-12-18T00:00:00Z');
 
-test('场景 1：剩余 6 天时应消耗 1 天额度（14.29%），未用满判定为欠用浪费风险并渲染斜纹缺口', () => {
+test('场景 1：剩余 6 天时基准剩余为 85.71%，当前剩余 95.2% 判定为欠用浪费并在基准右侧渲染琥珀斜纹', () => {
   const resetUtc = new Date(BASE_NOW + 6 * DAY_MS).toISOString();
   const pacing = evaluateWeeklyPacing(
     { weeklyUsedPct: 4.8, weeklyResetUtc: resetUtc },
@@ -87,23 +87,25 @@ test('场景 1：剩余 6 天时应消耗 1 天额度（14.29%），未用满判
 
   assert.equal(pacing.available, true);
   assert.equal(pacing.zone, 'under');
-  assert.ok(Math.abs(pacing.expectedUsedPct - 100 / 7) < 0.01);
-  assert.ok(pacing.deltaPct < -9.0);
-  assert.ok(pacing.underGapWidthPct > 9.0);
-  assert.equal(pacing.overWidthPct, 0);
+  assert.ok(Math.abs(pacing.expectedRemPct - (6 / 7) * 100) < 0.01);
+  assert.ok(Math.abs(pacing.actualRemPct - 95.2) < 0.01);
+  // 基准段 + 欠用多余段 = 实际剩余量
+  assert.ok(Math.abs(pacing.baseFillWidthPct + pacing.underSurplusWidthPct - 95.2) < 0.05);
+  assert.equal(pacing.overDeficitWidthPct, 0);
 
   const barEl = buildWeeklyPacingBar(pacing);
   assert.ok(barEl);
   assert.equal(barEl.getAttribute('data-gemini-auto-allow-ui'), 'weekly-pace-bar');
   const trackEl = barEl.children[0];
   const cursorEl = barEl.children[1];
-  // 轨道内包含：安全带凹槽 + 已消耗基段 + 欠用斜纹缺口
+  // 轨道内包含：安全带凹槽 + 基准剩余基段 + 欠用多余斜纹段
   assert.equal(trackEl.children.length, 3);
+  assert.ok(String(trackEl.children[2].style.left).startsWith('85.71%'));
   assert.ok(String(trackEl.children[2].style.backgroundImage).includes('repeating-linear-gradient'));
-  assert.ok(String(cursorEl.style.left).includes('14.29%'));
+  assert.ok(String(cursorEl.style.left).includes('85.71%'));
 });
 
-test('场景 2：已用完当日基线且未超出安全上限（+10%）判定为安全达标，不显示欠用与超支段', () => {
+test('场景 2：剩余 6 天且当前剩余 81.5% 落入安全余量带 [75.7%, 85.7%]，条长等于剩余量且略提亮', () => {
   const resetUtc = new Date(BASE_NOW + 6 * DAY_MS).toISOString();
   const pacing = evaluateWeeklyPacing(
     { weeklyUsedPct: 18.5, weeklyResetUtc: resetUtc },
@@ -112,18 +114,18 @@ test('场景 2：已用完当日基线且未超出安全上限（+10%）判定�
 
   assert.equal(pacing.available, true);
   assert.equal(pacing.zone, 'safe');
-  assert.ok(pacing.deltaPct > 4.0 && pacing.deltaPct < 4.5);
-  assert.equal(pacing.underGapWidthPct, 0);
-  assert.equal(pacing.overWidthPct, 0);
+  assert.ok(Math.abs(pacing.baseFillWidthPct - 81.5) < 0.01);
+  assert.equal(pacing.underSurplusWidthPct, 0);
+  assert.equal(pacing.overDeficitWidthPct, 0);
 
   const barEl = buildWeeklyPacingBar(pacing);
   const trackEl = barEl.children[0];
-  // 安全态仅包含：安全带凹槽 + 提亮的已消耗基段
   assert.equal(trackEl.children.length, 2);
+  assert.equal(trackEl.children[1].style.width, '81.50%');
   assert.equal(trackEl.children[1].style.background, 'rgba(255, 255, 255, 0.52)');
 });
 
-test('场景 3：消耗超出基准 + 安全带上限判定为超支透支，渲染红色斜纹超出段', () => {
+test('场景 3：剩余 4.5 天（基准 64.3%，安全下限 54.3%）但仅剩 40.0%，在 40%~54.3% 渲染红色斜纹透支缺口', () => {
   const resetUtc = new Date(BASE_NOW + 4.5 * DAY_MS).toISOString();
   const pacing = evaluateWeeklyPacing(
     { weeklyUsedPct: 60.0, weeklyResetUtc: resetUtc },
@@ -132,13 +134,15 @@ test('场景 3：消耗超出基准 + 安全带上限判定为超支透支，渲
 
   assert.equal(pacing.available, true);
   assert.equal(pacing.zone, 'over');
-  assert.ok(pacing.deltaPct > 24.0);
-  assert.equal(pacing.underGapWidthPct, 0);
-  assert.ok(pacing.overWidthPct > 14.0);
+  assert.ok(Math.abs(pacing.baseFillWidthPct - 40.0) < 0.01);
+  assert.ok(Math.abs(pacing.overDeficitStartPct - 40.0) < 0.01);
+  assert.ok(pacing.overDeficitWidthPct > 14.0);
+  assert.equal(pacing.underSurplusWidthPct, 0);
 
   const barEl = buildWeeklyPacingBar(pacing);
   const trackEl = barEl.children[0];
   assert.equal(trackEl.children.length, 3);
+  assert.equal(trackEl.children[2].style.left, '40.00%');
   assert.ok(String(trackEl.children[2].style.backgroundImage).includes('248, 113, 113'));
 });
 
@@ -150,6 +154,7 @@ test('场景 4：周余量几乎耗尽（<=1.5%）判定为 depleted，缺失数
   );
   assert.equal(depleted.available, true);
   assert.equal(depleted.zone, 'depleted');
+  assert.ok(depleted.overDeficitWidthPct > 15.0);
 
   const missing = evaluateWeeklyPacing({ weeklyUsedPct: null, weeklyResetUtc: null }, BASE_NOW);
   assert.equal(missing.available, false);

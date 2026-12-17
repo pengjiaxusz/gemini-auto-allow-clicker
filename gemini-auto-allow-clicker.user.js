@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.24.0
+// @version      2.24.1
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -3971,60 +3971,47 @@
     };
   }
 
-  // 计算周额度连续时间基准与分段节奏进度（区分欠用浪费缺口、安全达标带、超支透支段）
+  // 计算周额度连续时间基准与分段节奏进度（基于剩余量坐标系：左 0% 耗尽 -> 右 100% 满额）
   function evaluateWeeklyPacing(accData = usageState, now = Date.now()) {
     const usedPct = accData?.weeklyUsedPct;
     const resetUtc = accData?.weeklyResetUtc;
+    const emptyResult = {
+      available: false,
+      zone: 'none',
+      statusText: '无节奏数据',
+      advice: '',
+      expectedUsedPct: null,
+      expectedRemPct: null,
+      actualUsedPct: null,
+      actualRemPct: null,
+      deltaPct: null,
+      deltaDays: null,
+      safeBandPct: CONFIG.weeklyPaceSafeBandPct,
+      idealRemPct: 0,
+      safeStartPct: 0,
+      safeWidthPct: 0,
+      baseFillWidthPct: 0,
+      underSurplusStartPct: 0,
+      underSurplusWidthPct: 0,
+      overDeficitStartPct: 0,
+      overDeficitWidthPct: 0,
+    };
     if (typeof usedPct !== 'number' || Number.isNaN(usedPct) || !resetUtc) {
-      return {
-        available: false,
-        zone: 'none',
-        statusText: '无节奏数据',
-        advice: '',
-        expectedUsedPct: null,
-        actualUsedPct: null,
-        actualRemPct: null,
-        deltaPct: null,
-        deltaDays: null,
-        safeBandPct: CONFIG.weeklyPaceSafeBandPct,
-        idealPct: 0,
-        safeWidthPct: 0,
-        overStartPct: 0,
-        baseFillWidthPct: 0,
-        underGapStartPct: 0,
-        underGapWidthPct: 0,
-        overWidthPct: 0,
-      };
+      return emptyResult;
     }
 
     const resetMs = new Date(resetUtc).getTime();
     if (Number.isNaN(resetMs)) {
-      return {
-        available: false,
-        zone: 'none',
-        statusText: '无节奏数据',
-        advice: '',
-        expectedUsedPct: null,
-        actualUsedPct: null,
-        actualRemPct: null,
-        deltaPct: null,
-        deltaDays: null,
-        safeBandPct: CONFIG.weeklyPaceSafeBandPct,
-        idealPct: 0,
-        safeWidthPct: 0,
-        overStartPct: 0,
-        baseFillWidthPct: 0,
-        underGapStartPct: 0,
-        underGapWidthPct: 0,
-        overWidthPct: 0,
-      };
+      return emptyResult;
     }
 
     const remMs = Math.max(0, Math.min(CONFIG.weeklyCycleMs, resetMs - now));
-    const elapsedRatio = 1 - remMs / CONFIG.weeklyCycleMs;
-    const expectedUsedPct = Math.max(0, Math.min(100, elapsedRatio * 100));
+    const remRatio = remMs / CONFIG.weeklyCycleMs;
+    const expectedRemPct = Math.max(0, Math.min(100, remRatio * 100));
+    const expectedUsedPct = Math.max(0, Math.min(100, 100 - expectedRemPct));
     const actualUsedPct = Math.max(0, Math.min(100, usedPct));
     const actualRemPct = Math.max(0, Math.min(100, 100 - actualUsedPct));
+    // 正值表示消耗快于时间基准（超前/剩余偏少），负值表示消耗慢于时间基准（欠用/剩余偏多）
     const deltaPct = actualUsedPct - expectedUsedPct;
     const dayPct = 100 / 7;
     const deltaDays = deltaPct / dayPct;
@@ -4042,26 +4029,29 @@
       zone = 'under';
       const lagAbs = Math.abs(deltaPct);
       statusText = lagAbs >= 10 ? '欠用较多·防浪费' : '欠用·可优先跑';
-      advice = `落后时间基准 ${lagAbs.toFixed(1)}%（约 ${(lagAbs / dayPct).toFixed(2)} 天），建议优先分配任务防浪费`;
+      advice = `剩余比时间基准多 ${lagAbs.toFixed(1)}%（约 ${(lagAbs / dayPct).toFixed(2)} 天），建议优先分配任务防浪费`;
     } else if (deltaPct <= safeBandPct) {
       zone = 'safe';
       statusText = '节奏安全';
       const headRoom = Math.max(0, safeBandPct - deltaPct);
-      advice = `已达基准 (+${Math.max(0, deltaPct).toFixed(1)}%)，距离透支上限还有 ${headRoom.toFixed(1)}%`;
+      advice = `已达消耗基准，距离透支警戒线还有 ${headRoom.toFixed(1)}% 安全缓冲`;
     } else {
       zone = 'over';
       const overAmt = deltaPct - safeBandPct;
       statusText = overAmt >= 10 ? '超支偏快·减速' : '略超安全带';
-      advice = `超出安全上限 ${overAmt.toFixed(1)}%，建议减速避免后半周掉并行`;
+      advice = `剩余低于安全下限 ${overAmt.toFixed(1)}%，建议减速避免后半周掉并行`;
     }
 
-    const idealPct = expectedUsedPct;
-    const safeWidthPct = Math.max(0, Math.min(100 - idealPct, safeBandPct));
-    const overStartPct = Math.min(100, idealPct + safeWidthPct);
-    const baseFillWidthPct = Math.min(actualUsedPct, overStartPct);
-    const underGapStartPct = actualUsedPct;
-    const underGapWidthPct = zone === 'under' ? Math.max(0, idealPct - actualUsedPct) : 0;
-    const overWidthPct = zone === 'over' ? Math.max(0, actualUsedPct - overStartPct) : 0;
+    // 剩余量进度条分段几何（0% 在左，100% 在右，时间基准游标随时间从右向左推进）
+    const idealRemPct = expectedRemPct;
+    const safeStartPct = Math.max(0, idealRemPct - safeBandPct);
+    const safeWidthPct = Math.max(0, idealRemPct - safeStartPct);
+    const baseFillWidthPct = zone === 'under' ? idealRemPct : actualRemPct;
+    const underSurplusStartPct = idealRemPct;
+    const underSurplusWidthPct = zone === 'under' ? Math.max(0, actualRemPct - idealRemPct) : 0;
+    const overDeficitStartPct = actualRemPct;
+    const overDeficitWidthPct =
+      zone === 'over' || zone === 'depleted' ? Math.max(0, safeStartPct - actualRemPct) : 0;
 
     return {
       available: true,
@@ -4069,42 +4059,49 @@
       statusText,
       advice,
       expectedUsedPct,
+      expectedRemPct,
       actualUsedPct,
       actualRemPct,
       deltaPct,
       deltaDays,
       safeBandPct,
-      idealPct,
+      idealRemPct,
+      safeStartPct,
       safeWidthPct,
-      overStartPct,
       baseFillWidthPct,
-      underGapStartPct,
-      underGapWidthPct,
-      overWidthPct,
+      underSurplusStartPct,
+      underSurplusWidthPct,
+      overDeficitStartPct,
+      overDeficitWidthPct,
     };
   }
 
-  // 构建单色纹理周节奏分段进度条（纯净贴合原生静默暗色风格）
+  // 构建基于剩余量的单色纹理周节奏分段进度条（纯净贴合原生静默暗色风格）
   function buildWeeklyPacingBar(pacing) {
     if (!pacing || !pacing.available) return null;
 
     const barH = CONFIG.weeklyPaceBarHeightPx;
-    const sign = pacing.deltaPct > 0.05 ? '+' : pacing.deltaPct < -0.05 ? '-' : '';
-    const titleText = `周节奏：${pacing.statusText}｜已用 ${pacing.actualUsedPct.toFixed(1)}% / 基准 ${pacing.expectedUsedPct.toFixed(1)}%（${sign}${Math.abs(pacing.deltaPct).toFixed(1)}%）`;
+    const paceSummary =
+      pacing.zone === 'under'
+        ? `多剩 ${Math.abs(pacing.deltaPct).toFixed(1)}%`
+        : pacing.zone === 'over'
+        ? `超支 ${Math.abs(pacing.deltaPct).toFixed(1)}%`
+        : `达标`;
+    const titleText = `周节奏：${pacing.statusText}｜当前剩余 ${pacing.actualRemPct.toFixed(1)}% / 基准剩余 ${pacing.expectedRemPct.toFixed(1)}%（${paceSummary}）`;
 
     const trackChildren = [
-      // 安全达标带淡色凹槽（位于时间基准线右侧）
+      // 安全达标带淡色凹槽（位于时间基准线左侧：[基准-安全带, 基准]）
       h('div', {
         position: 'absolute',
         top: '0',
         bottom: '0',
-        left: `${pacing.idealPct.toFixed(2)}%`,
+        left: `${pacing.safeStartPct.toFixed(2)}%`,
         width: `${pacing.safeWidthPct.toFixed(2)}%`,
         background: 'rgba(255, 255, 255, 0.06)',
-        borderRight: '1px dashed rgba(255, 255, 255, 0.24)',
+        borderLeft: '1px dashed rgba(255, 255, 255, 0.24)',
         boxSizing: 'border-box',
       }),
-      // 实际已消耗基段（安全带内略微提亮，其余保持静默灰白）
+      // 实际剩余基段（落入安全带内略微提亮，其余保持静默灰白）
       h('div', {
         position: 'absolute',
         top: '0',
@@ -4118,15 +4115,15 @@
       }),
     ];
 
-    // 欠用缺口：浅琥珀斜纹纹理，暴露即将浪费的额度差值
-    if (pacing.underGapWidthPct > 0.3) {
+    // 欠用多余剩余段：超出时间基准右侧的浅琥珀斜纹，提示该段剩余不用将浪费
+    if (pacing.underSurplusWidthPct > 0.3) {
       trackChildren.push(
         h('div', {
           position: 'absolute',
           top: '0',
           bottom: '0',
-          left: `${pacing.underGapStartPct.toFixed(2)}%`,
-          width: `${pacing.underGapWidthPct.toFixed(2)}%`,
+          left: `${pacing.underSurplusStartPct.toFixed(2)}%`,
+          width: `${pacing.underSurplusWidthPct.toFixed(2)}%`,
           backgroundImage:
             'repeating-linear-gradient(-45deg, rgba(250, 204, 21, 0.32), rgba(250, 204, 21, 0.32) 2.5px, transparent 2.5px, transparent 5px)',
           borderTop: '1px solid rgba(250, 204, 21, 0.25)',
@@ -4136,15 +4133,15 @@
       );
     }
 
-    // 超支透支段：低饱和珊瑚红斜纹，提示减速保护后半周并行能力
-    if (pacing.overWidthPct > 0.3) {
+    // 超支透支缺口：剩余低于安全带下限时的低饱和珊瑚红斜纹，提示减速保并行
+    if (pacing.overDeficitWidthPct > 0.3) {
       trackChildren.push(
         h('div', {
           position: 'absolute',
           top: '0',
           bottom: '0',
-          left: `${pacing.overStartPct.toFixed(2)}%`,
-          width: `${pacing.overWidthPct.toFixed(2)}%`,
+          left: `${pacing.overDeficitStartPct.toFixed(2)}%`,
+          width: `${pacing.overDeficitWidthPct.toFixed(2)}%`,
           backgroundImage:
             'repeating-linear-gradient(45deg, rgba(248, 113, 113, 0.78), rgba(248, 113, 113, 0.78) 3px, rgba(248, 113, 113, 0.42) 3px, rgba(248, 113, 113, 0.42) 6px)',
         })
@@ -4164,11 +4161,11 @@
       trackChildren
     );
 
-    // 实时时间基准游标（略高出轨道上下各 2px 的白色细竖线）
+    // 实时时间基准游标（剩余量视角：随时间从右向左移动）
     const cursorEl = h('div', {
       position: 'absolute',
       top: '0',
-      left: `calc(${pacing.idealPct.toFixed(2)}% - 0.75px)`,
+      left: `calc(${pacing.idealRemPct.toFixed(2)}% - 0.75px)`,
       width: '1.5px',
       height: `${barH + 4}px`,
       background: 'rgba(255, 255, 255, 0.92)',
@@ -5381,14 +5378,20 @@
     ];
 
     if (evalPace.available) {
-      const deltaSign = evalPace.deltaPct > 0.05 ? '+' : evalPace.deltaPct < -0.05 ? '-' : '';
       const deltaColor =
         evalPace.zone === 'under'
           ? '#facc15'
           : evalPace.zone === 'over'
           ? '#f87171'
           : '#e4e4e7';
-      const safeUpper = Math.min(100, evalPace.expectedUsedPct + evalPace.safeBandPct);
+      const paceLabel =
+        evalPace.zone === 'under'
+          ? `欠用 ${Math.abs(evalPace.deltaPct).toFixed(1)}% (${Math.abs(evalPace.deltaDays).toFixed(2)}d)`
+          : evalPace.zone === 'over'
+          ? `超支 ${Math.abs(evalPace.deltaPct).toFixed(1)}% (${Math.abs(evalPace.deltaDays).toFixed(2)}d)`
+          : evalPace.zone === 'depleted'
+          ? '已耗尽'
+          : `安全 +${Math.max(0, evalPace.deltaPct).toFixed(1)}%`;
       rows.push(
         h(
           'div',
@@ -5415,12 +5418,12 @@
               },
               [
                 h('span', null, [
-                  '已消耗 ',
-                  h('span', { color: '#f4f4f5', fontWeight: '600' }, `${evalPace.actualUsedPct.toFixed(1)}%`),
+                  '当前剩余 ',
+                  h('span', { color: '#f4f4f5', fontWeight: '600' }, `${evalPace.actualRemPct.toFixed(1)}%`),
                 ]),
                 h('span', null, [
-                  '时间基准 ',
-                  h('span', { color: '#f4f4f5', fontWeight: '600' }, `${evalPace.expectedUsedPct.toFixed(1)}%`),
+                  '基准剩余 ',
+                  h('span', { color: '#f4f4f5', fontWeight: '600' }, `${evalPace.expectedRemPct.toFixed(1)}%`),
                 ]),
               ]
             ),
@@ -5434,17 +5437,13 @@
               },
               [
                 h('span', null, [
-                  '进度偏差 ',
-                  h(
-                    'span',
-                    { color: deltaColor, fontWeight: '600' },
-                    `${deltaSign}${Math.abs(evalPace.deltaPct).toFixed(1)}% (${deltaSign}${Math.abs(evalPace.deltaDays).toFixed(2)}d)`
-                  ),
+                  '节奏状态 ',
+                  h('span', { color: deltaColor, fontWeight: '600' }, paceLabel),
                 ]),
                 h(
                   'span',
                   { color: '#71717a' },
-                  `安全带 ${evalPace.expectedUsedPct.toFixed(0)}~${safeUpper.toFixed(0)}%`
+                  `安全余量 ${evalPace.safeStartPct.toFixed(0)}~${evalPace.idealRemPct.toFixed(0)}%`
                 ),
               ]
             ),
@@ -5657,7 +5656,7 @@
         e5.countdownText,
         ew.remPct ?? '',
         ew.countdownText,
-        ep.available ? `${ep.zone}:${Math.round(ep.idealPct * 2)}` : '',
+        ep.available ? `${ep.zone}:${Math.round(ep.idealRemPct * 2)}` : '',
         acc.error || '',
         loadingAccounts.has(acc.index) ? 1 : 0,
         selectedDetailAccountIdx === acc.index ? 1 : 0,
