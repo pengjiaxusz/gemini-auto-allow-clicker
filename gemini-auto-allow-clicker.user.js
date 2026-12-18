@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.26.0
+// @version      2.26.1
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，内置跨 Tab 无刷新原地热更新（单 Tab 拉取全页同步），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -22,7 +22,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '2.26.0';
+  const SCRIPT_VERSION = '2.26.1';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -506,6 +506,9 @@
     fiveHourFullRunMinutes: 120, // 基准假设：100% 的 5 小时额度可满载连跑 120 分钟（2 小时）
     smartSortResetTreatFullMin: 5, // 距 5h 重置 ≤ 5 分钟直接按满额且略高优先级处理
     smartSortHealthyRunMin: 45, // Tier 2 健康活跃窗口门槛：剩余 5h 至少可连跑 45 分钟（约 37.5%）
+    smartSortConcurrencyWeight: 0.75, // 每个进行中会话的并发折算权重（用于估算新开 1 个会话后的摊薄续航）
+    smartSortResetHorizonMin: 180, // 重置距离压力归一化基准（180 分钟 / 3 小时）
+    smartSortIdleBonus: 40, // 无进行中会话（空闲账号）的组内优先加分
     sortModeStorageKey: '__GEMINI_AUTO_ALLOW_SORT_MODE_V1__',
     weeklyCycleMs: 7 * 24 * 60 * 60 * 1000, // 周重置完整周期（7 天）
     weeklyPaceSafeBandPct: 10.0, // 周额度安全达标带上限（已达时间基准且超前不超过 10%）
@@ -1914,14 +1917,35 @@
     return list;
   }
 
+  function countRunningSessionsForAccount(acc, now = Date.now()) {
+    const activeTabs = getActiveTabsForAccount(acc, now);
+    let runningCount = 0;
+    for (const tab of activeTabs) {
+      const cls = classifyTabRecord(tab);
+      // 仅统计真正在消耗额度的进行中会话，严格排除已完成(done)、已暂停/新对话/非对话(paused)、已节能(sleeping)与已关留存
+      if (cls.group === 'running' || cls.group === 'stuck') {
+        runningCount += 1;
+      }
+    }
+    return runningCount;
+  }
+
   function computeSmartAccountScore(acc, now = Date.now()) {
     const used5h = acc?.fiveHourUsedPct;
     const usedWeek = acc?.weeklyUsedPct;
     const has5h = typeof used5h === 'number' && !Number.isNaN(used5h);
     const hasWeek = typeof usedWeek === 'number' && !Number.isNaN(usedWeek);
+    const activeRunningCount = countRunningSessionsForAccount(acc, now);
 
     if (!has5h) {
-      return { score: -2000, tier: 8, tag: '无数据', detail: '暂未获取到 5h 额度' };
+      return {
+        score: -2000,
+        tier: 8,
+        tag: '无数据',
+        detail: '暂未获取到 5h 额度',
+        activeRunningCount,
+        projectedRunMin: 0,
+      };
     }
 
     const remPct = Math.max(0, Math.min(100, 100 - used5h));
@@ -1929,7 +1953,16 @@
     const fullRunMin = CONFIG.fiveHourFullRunMinutes; // 120m
     const treatFullMin = CONFIG.smartSortResetTreatFullMin; // 5m
     const healthyRunMin = CONFIG.smartSortHealthyRunMin; // 45m
+    const concurrencyWeight = CONFIG.smartSortConcurrencyWeight; // 0.75
+    const resetHorizonMin = CONFIG.smartSortResetHorizonMin; // 180m
+    const idleBonus = CONFIG.smartSortIdleBonus; // 40
     const runMin = (remPct / 100) * fullRunMin;
+    // 并发视角下新开 1 个会话后的预计单会话续航时间
+    const projectedRunMin = runMin / (1 + activeRunningCount * concurrencyWeight);
+    const sessionSummary =
+      activeRunningCount > 0
+        ? `进行中 ${activeRunningCount} 个，并发续航 ~${Math.round(projectedRunMin)}m`
+        : '空闲（0 进行中）';
 
     // 极端周额度耗尽直接沉底（Tier 7）
     if (hasWeek && weekRemPct <= 1) {
@@ -1937,13 +1970,17 @@
         score: -1000 + weekRemPct,
         tier: 7,
         tag: '周额耗尽',
-        detail: `周余量仅 ${formatPct(weekRemPct)}`,
+        detail: `周余量仅 ${formatPct(weekRemPct)}；${sessionSummary}`,
+        activeRunningCount,
+        projectedRunMin,
       };
     }
 
     const resetMs = acc?.fiveHourResetUtc ? new Date(acc.fiveHourResetUtc).getTime() : NaN;
     const hasReset = !Number.isNaN(resetMs);
     const resetMin = hasReset ? Math.max(0, (resetMs - now) / 60000) : NaN;
+    // 距重置越长，进行中会话拥挤带来的惩罚权重越高（0 ~ 1）
+    const resetHorizonFactor = hasReset ? Math.min(1, resetMin / resetHorizonMin) : 1;
 
     // 5h 已耗尽且距重置 > 5 分钟 -> 冷却等待区（Tier 6）
     if (remPct <= 1 && (!hasReset || resetMin > treatFullMin)) {
@@ -1953,10 +1990,12 @@
         tier: 6,
         tag: '5h冷却',
         detail: hasReset ? `已耗尽，距重置 ${Math.ceil(resetMin)}m` : '5h 额度已耗尽',
+        activeRunningCount,
+        projectedRunMin,
       };
     }
 
-    // 5 档分层 EDF（Earliest-Deadline-First）调度：
+    // 5 档分层 EDF + 并发负载调度：
     // 每档基数间隔 1000，组内 subScore 严格落在 [0, 600]，确保高档位绝不被低档位反超
     let baseTier = 4;
     let subScore = 0;
@@ -1966,37 +2005,67 @@
     if (hasReset && resetMin <= treatFullMin) {
       // Tier 3a：距重置 ≤ 5 分钟 -> 视作满额 120m，且略优先于未开窗满额备用号
       baseTier = 3;
-      subScore = 400 + (treatFullMin - resetMin) * 10 + remPct * 0.01;
+      const loadPenalty = activeRunningCount * 20;
+      subScore = Math.max(
+        0,
+        400 + (treatFullMin - resetMin) * 10 - loadPenalty + (activeRunningCount === 0 ? idleBonus : 0)
+      ) + remPct * 0.01;
       baseTag = '≤5m满血';
-      detail = `距重置仅 ${Math.ceil(resetMin)}m，视作满额 ${fullRunMin}m（略优先于备用池）`;
+      detail = `距重置仅 ${Math.ceil(resetMin)}m，视作满额 ${fullRunMin}m；${sessionSummary}`;
     } else if (!hasReset) {
-      // Tier 3b：尚未开启 5h 倒计时的备用号 -> 留作备用池，优先消耗正在倒计时的活跃号
+      // Tier 3b：尚未开启 5h 倒计时的备用号 -> 留作备用池，无进行中会话优先
       baseTier = 3;
-      subScore = remPct >= 99 ? 300 : Math.min(290, 100 + runMin);
+      const basePoolScore = remPct >= 99 ? 300 : Math.min(290, 100 + projectedRunMin);
+      const loadPenalty = activeRunningCount * 60;
+      subScore = Math.max(
+        0,
+        basePoolScore - loadPenalty + (activeRunningCount === 0 ? idleBonus : 0)
+      );
       baseTag = remPct >= 99 ? '满额备用' : '未开窗';
-      detail = `尚未开启 5h 倒计时，留作备用（可跑约 ${Math.round(runMin)}m）`;
-    } else if (runMin >= resetMin) {
-      // Tier 1：必浪费抢救区（可连跑时间 ≥ 距重置时间，现在不用必然白白蒸发）
-      // 组内按 resetMin 升序（最先过期的先抢救），同 resetMin 按余量高者优先
+      detail = `尚未开启 5h 倒计时，留作备用（单会话 ~${Math.round(runMin)}m）；${sessionSummary}`;
+    } else if (projectedRunMin >= resetMin) {
+      // Tier 1：必浪费抢救区（即便计入当前进行中会话并发摊薄，续航仍 ≥ 距重置时间，多开会话也不会打空）
+      // 组内按 resetMin 升序（最先过期的先抢救），轻微偏好进行中会话更少者
       baseTier = 1;
-      const wasteRiskMin = Math.max(0, runMin - resetMin);
-      subScore = Math.max(0, 500 - resetMin) + remPct * 0.01;
+      const wasteRiskMin = Math.max(0, projectedRunMin - resetMin);
+      const mildLoadPenalty = activeRunningCount * 15;
+      subScore =
+        Math.max(0, 500 - resetMin - mildLoadPenalty + (activeRunningCount === 0 ? 20 : 0)) +
+        remPct * 0.01;
       baseTag = '快过期抢救';
-      detail = `可跑 ${Math.round(runMin)}m ≥ 距重置 ${Math.ceil(resetMin)}m（不用将浪费 ~${Math.round(wasteRiskMin)}m）`;
-    } else if (runMin >= healthyRunMin) {
-      // Tier 2：健康活跃窗口（已开窗且至少可连跑 45m / ~38%）
-      // 组内严格按 resetMin 升序（EDF：先重置的先消耗），同 resetMin 按余量高者优先
+      detail = `并发续航 ~${Math.round(projectedRunMin)}m ≥ 距重置 ${Math.ceil(
+        resetMin
+      )}m（不用将浪费 ~${Math.round(wasteRiskMin)}m）；${sessionSummary}`;
+    } else if (projectedRunMin >= healthyRunMin) {
+      // Tier 2：健康活跃窗口（并发摊薄后仍可连跑 ≥ 45m）
+      // 距重置越长且进行中会话越多，扣分越重；0 进行中会话获空闲加分靠前排
       baseTier = 2;
-      subScore = Math.max(0, 500 - resetMin) + remPct * 0.01;
-      baseTag = resetMin <= 120 ? '早重置优先' : '活跃窗口EDF';
-      detail = `可跑 ${Math.round(runMin)}m / 距重置 ${Math.ceil(resetMin)}m（先重置先用）`;
+      const loadPenalty = activeRunningCount * (45 + 75 * resetHorizonFactor);
+      subScore =
+        Math.max(0, 500 - resetMin - loadPenalty + (activeRunningCount === 0 ? idleBonus : 0)) +
+        remPct * 0.01;
+      if (activeRunningCount === 0) {
+        baseTag = resetMin <= 120 ? '空闲·早重置' : '空闲优先';
+      } else {
+        baseTag = resetMin <= 120 ? '早重置优先' : `活跃(${activeRunningCount}并发)`;
+      }
+      detail = `可跑 ${Math.round(runMin)}m / 距重置 ${Math.ceil(resetMin)}m；${sessionSummary}`;
     } else {
-      // Tier 4：低余量未临期（可跑 < 45m 且不会在重置前浪费）
-      // 组内优先选余量更多、距重置更近的号
+      // Tier 4：低余量或长重置周期下的并发拥挤账号（并发摊薄后 < 45m）
+      // 自动排在健康空闲号与满额备用号之后，组内优先选并发续航更高且负载更低者
       baseTier = 4;
-      subScore = Math.min(500, runMin * 2 + Math.max(0, 300 - resetMin) * 0.1);
-      baseTag = '余量偏少';
-      detail = `仅可跑 ${Math.round(runMin)}m（<${healthyRunMin}m），距重置 ${Math.ceil(resetMin)}m`;
+      const crowdPenalty = activeRunningCount * (30 + 50 * resetHorizonFactor);
+      subScore = Math.max(
+        0,
+        Math.min(500, projectedRunMin * 2 + Math.max(0, 300 - resetMin) * 0.1 - crowdPenalty)
+      );
+      baseTag = activeRunningCount > 0 && runMin >= healthyRunMin ? '会话拥挤' : '余量偏少';
+      detail =
+        activeRunningCount > 0 && runMin >= healthyRunMin
+          ? `距重置 ${Math.ceil(resetMin)}m 且${sessionSummary}（拥挤后排）`
+          : `仅可跑 ${Math.round(runMin)}m（<${healthyRunMin}m），距重置 ${Math.ceil(
+              resetMin
+            )}m；${sessionSummary}`;
     }
 
     // 周额度护栏：≥15% 零干涉；5%–15% 降 1 档；<5% 沉底到可用号最末（Tier 5）
@@ -2019,6 +2088,8 @@
       tier: effectiveTier,
       tag,
       detail,
+      activeRunningCount,
+      projectedRunMin,
     };
   }
 
@@ -8348,6 +8419,9 @@
       summarizeAllTabs,
       classifyTabRecord,
       getSortedRegisteredAccounts,
+      countRunningSessionsForAccount,
+      computeSmartAccountScore,
+      sortAccountsByMode,
       removeAccountFromRegistry,
       clearOtherAccountsFromRegistry,
       hasOtherNonClosedTabs,
