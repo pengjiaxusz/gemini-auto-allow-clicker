@@ -76,3 +76,11 @@ test('旧版大写英文哨兵保持 100% 向下兼容', () => {
   assert.ok(CONVERSATION_MARKERS.test('AUTOPILOT_CONTINUE:wave=1'));
   assert.ok(CONVERSATION_MARKERS.test('AUTOPILOT_DONE'));
 });
+
+test('完工哨兵容忍空格、冒号说明与半角方括号变体', () => {
+  assert.equal(parseLastLineSentinel('【 自动托管完成 】')?.type, 'done');
+  assert.equal(parseLastLineSentinel('【自动托管完成：全部已合入】')?.type, 'done');
+  assert.equal(parseLastLineSentinel('[自动托管完成]')?.type, 'done');
+  assert.equal(parseLastLineSentinel('【auto-finished: all merged】')?.type, 'done');
+  assert.equal(parseLastLineSentinel('AUTOPILOT_DONE: all merged')?.type, 'done');
+});
