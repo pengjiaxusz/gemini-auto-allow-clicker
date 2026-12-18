@@ -2,7 +2,7 @@
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
 // @version      2.28.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.27.4';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.28.0';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -480,8 +480,8 @@
       '继续，请严格遵循 autopilot 技能推进剩余合并与修复，每回合末行必须独占输出 【自动续跑：<步骤指纹>】 或全部完工后输出 【自动托管完成】，不要停下问人',
     autopilotMaxContinues: 50, // 单 Tab 最大连续自动续跑次数上限（支持长波次托管）
     autopilotSentinelStableMs: 1200, // 最新回复文本至少稳定 1.2 秒且无生成中按钮才触发
-    autopilotSendDelayMinMs: 3000, // AUTOPILOT_CONTINUE 续跑前随机等待下限（3 秒）
-    autopilotSendDelayMaxMs: 6000, // AUTOPILOT_CONTINUE 续跑前随机等待上限（6 秒）
+    autopilotSendDelayMinMs: 1000, // AUTOPILOT_CONTINUE 续跑前随机等待下限（与自动点击允许一致：1 秒）
+    autopilotSendDelayMaxMs: 3000, // AUTOPILOT_CONTINUE 续跑前随机等待上限（与自动点击允许一致：3 秒）
     autopilotSameFpDelayMinMs: 45000, // 连续相同指纹时退避等待下限（45 秒，不直接停死）
     autopilotSameFpDelayMaxMs: 75000, // 连续相同指纹时退避等待上限（75 秒）
     autopilotHumanRetryDelayMinMs: 25000, // 出现 HUMAN/BLOCKED 时的冷却等待下限（25 秒）
@@ -534,8 +534,8 @@
         ],
       },
     },
-    clickDelayMinMs: 3000, // 检测到允许按钮后随机延迟点击下限（3 秒）
-    clickDelayMaxMs: 5000, // 检测到允许按钮后随机延迟点击上限（5 秒）
+    clickDelayMinMs: 1000, // 检测到允许按钮后随机延迟点击下限（1 秒）
+    clickDelayMaxMs: 3000, // 检测到允许按钮后随机延迟点击上限（3 秒）
     clickCooldownMs: 1500,
     scanDebounceMs: 250,
     fallbackIntervalMs: 2500,
@@ -1215,13 +1215,24 @@
     updateUsageUI(true);
   }
 
+  function isStartedConversationTab(tab) {
+    if (!tab || typeof tab !== 'object') return false;
+    if (tab.isNewChat || isNewChatPage(tab.path)) return false;
+    if (tab.isChat === false) return false;
+    if (typeof tab.path === 'string' && tab.path.length > 0 && !isChatPage(tab.path)) {
+      return false;
+    }
+    return true;
+  }
+
   function isNonClosedTabRecord(tab) {
     return Boolean(
       tab &&
         typeof tab === 'object' &&
         !tab.offline &&
         !tab.retainedClosed &&
-        typeof tab.closedAt !== 'number'
+        typeof tab.closedAt !== 'number' &&
+        isStartedConversationTab(tab)
     );
   }
 
@@ -1339,10 +1350,10 @@
       }
       const tabs = acc.tabs && typeof acc.tabs === 'object' ? acc.tabs : {};
 
-      // 先清理损坏条目与旧版本遗留的 offline 标记
+      // 先清理损坏条目、旧版本遗留的 offline 标记以及未真正开始的对话/非对话页
       for (const tid of Object.keys(tabs)) {
         const t = tabs[tid];
-        if (!t || typeof t !== 'object' || t.offline) {
+        if (!t || typeof t !== 'object' || t.offline || !isStartedConversationTab(t)) {
           delete tabs[tid];
           changed = true;
         }
@@ -1647,7 +1658,7 @@
     const list = [];
     for (const [tid, t] of Object.entries(rawTabs)) {
       if (!t || typeof t !== 'object') continue;
-      if (t.offline) continue;
+      if (t.offline || !isStartedConversationTab(t)) continue;
       if (
         !t.retainedClosed &&
         typeof t.closedAt === 'number' &&
@@ -1742,6 +1753,24 @@
     acc.prefix = getAccountPrefix();
     if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
 
+    if (!isChatPage()) {
+      // 非真正开始的对话页（如 /app 新对话或其它非对话地址）直接视作关闭
+      let removed = false;
+      if (acc.tabs[TAB_ID]) {
+        delete acc.tabs[TAB_ID];
+        removed = true;
+      }
+      if (Array.isArray(acc.tabOrder) && acc.tabOrder.includes(TAB_ID)) {
+        acc.tabOrder = acc.tabOrder.filter((id) => id !== TAB_ID);
+        removed = true;
+      }
+      lastTabSnapshotSig = '';
+      if (!closing) acc.lastSeenAt = now;
+      writeAccountRegistry(reg);
+      if (removed) broadcastTabClosed();
+      return;
+    }
+
     if (closing) {
       if (acc.tabs[TAB_ID]) {
         acc.tabs[TAB_ID].closedAt = now;
@@ -1773,6 +1802,14 @@
     const acc = reg.accounts?.[key];
     if (!acc || typeof acc !== 'object') return;
     if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
+    if (!isChatPage()) {
+      if (acc.tabs[TAB_ID]) {
+        delete acc.tabs[TAB_ID];
+        lastTabSnapshotSig = '';
+        writeAccountRegistry(reg);
+      }
+      return;
+    }
     const existing = acc.tabs[TAB_ID] || buildCurrentTabSnapshot(now);
     existing.frozenAt = now;
     existing.sleeping = true;
@@ -2322,7 +2359,8 @@
           continue;
         }
         const t = tabs[tid];
-        if (!t || typeof t !== 'object') {
+        if (!t || typeof t !== 'object' || !isStartedConversationTab(t)) {
+          missingLockFirstSeenAt.delete(tid);
           delete tabs[tid];
           changed = true;
           continue;
@@ -3752,10 +3790,7 @@
           1
         )}s 后继续`;
       } else {
-        delayMs = getRandomInt(
-          CONFIG.autopilotSendDelayMinMs,
-          CONFIG.autopilotSendDelayMaxMs
-        );
+        delayMs = getRandomClickDelayMs();
         textToSend = CONFIG.autopilotContinueText;
         modeDesc = `${(delayMs / 1000).toFixed(1)}s 后自动续跑`;
       }
@@ -8078,6 +8113,7 @@
     nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
     lastObservedPathname = String(nextPath || '');
     persistTabState();
+    upsertCurrentTabHeartbeat(false);
     upsertCurrentTabHeartbeat(false);
     updateToggleUI();
     updateAutopilotUI();
