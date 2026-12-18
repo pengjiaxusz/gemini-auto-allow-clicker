@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.27.4
+// @version      2.28.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -479,9 +479,9 @@
     autopilotMissingSentinelText:
       '继续，请严格遵循 autopilot 技能推进剩余合并与修复，每回合末行必须独占输出 【自动续跑：<步骤指纹>】 或全部完工后输出 【自动托管完成】，不要停下问人',
     autopilotMaxContinues: 50, // 单 Tab 最大连续自动续跑次数上限（支持长波次托管）
-    autopilotSentinelStableMs: 2500, // 最新回复文本至少稳定 2.5 秒且无生成中按钮才触发
-    autopilotSendDelayMinMs: 8000, // AUTOPILOT_CONTINUE 续跑前随机等待下限（8 秒）
-    autopilotSendDelayMaxMs: 15000, // AUTOPILOT_CONTINUE 续跑前随机等待上限（15 秒）
+    autopilotSentinelStableMs: 1200, // 最新回复文本至少稳定 1.2 秒且无生成中按钮才触发
+    autopilotSendDelayMinMs: 3000, // AUTOPILOT_CONTINUE 续跑前随机等待下限（3 秒）
+    autopilotSendDelayMaxMs: 6000, // AUTOPILOT_CONTINUE 续跑前随机等待上限（6 秒）
     autopilotSameFpDelayMinMs: 45000, // 连续相同指纹时退避等待下限（45 秒，不直接停死）
     autopilotSameFpDelayMaxMs: 75000, // 连续相同指纹时退避等待上限（75 秒）
     autopilotHumanRetryDelayMinMs: 25000, // 出现 HUMAN/BLOCKED 时的冷却等待下限（25 秒）
@@ -846,7 +846,10 @@
   let autopilotLastFp = shouldResetInitialPageState ? '' : initialTabState.autopilotLastFp;
   let autopilotSameFpCount = shouldResetInitialPageState ? 0 : initialTabState.autopilotSameFpCount;
   let autopilotStatus =
-    !shouldResetInitialPageState && initialTabState.autopilotStatus === 'done' ? 'done' : 'idle';
+    !shouldResetInitialPageState &&
+    (initialTabState.autopilotStatus === 'done' || initialTabState.autopilotStatus === 'needs_user')
+      ? initialTabState.autopilotStatus
+      : 'idle';
   let autopilotReason = shouldResetInitialPageState ? '' : initialTabState.autopilotReason;
   const handledSentinelKeySet = new Set(initialTabState.handledSentinelKeys);
 
@@ -1467,6 +1470,7 @@
     if (tab.isNewChat || isNewChatPage(tab.path)) return '新对话';
     if (tab.isChat === false) return '非对话';
     if (tab.autopilotStatus === 'done') return '已完成';
+    if (tab.autopilotStatus === 'needs_user') return '待你处理';
     if (!tab.enabled) return '已暂停';
     if (tab.refreshMode === 'quota_wait') {
       return tab.quotaResetLabel ? `限额(${tab.quotaResetLabel})` : '限额';
@@ -1546,6 +1550,16 @@
         label: '已完成（已停刷）',
         color: '#86efac',
         bg: 'rgba(21, 128, 61, 0.36)',
+      };
+    }
+    if (tab.autopilotStatus === 'needs_user') {
+      return {
+        group: 'needs_user',
+        icon: '✋',
+        shortLabel: '待你处理',
+        label: tab.autopilotReason ? `待你处理：${tab.autopilotReason}` : '待你处理（等待你的回复或决策）',
+        color: '#fdba74',
+        bg: 'rgba(234, 88, 12, 0.36)',
       };
     }
     if (!tab.enabled) {
@@ -1672,6 +1686,7 @@
       total: 0,
       running: 0,
       done: 0,
+      needs_user: 0,
       paused: 0,
       quota: 0,
       stuck: 0,
@@ -2793,7 +2808,18 @@
     continue: /^(?:【(?:自动续跑|auto-resume)(?:\s*[：:]\s*(.+?))?】|AUTOPILOT_CONTINUE(?:\s*:\s*(.+))?)$/i,
     humanOrBlocked: /^AUTOPILOT_(?:BLOCKED_HUMAN|BLOCKED(?:_[A-Z0-9_]+)?|HUMAN(?:_[A-Z0-9_]+)?)(?:\s*:\s*(.+))?$/i,
     done: /^(?:【\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*】|\[\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*\]|AUTOPILOT_DONE(?:\s*[:：]\s*.+)?)$/i,
+    needsUser: /^(?:【\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
   };
+
+  // 非托管对话缺少显式哨兵时的轻量启发式兜底（仅匹配结尾段落）
+  const NEEDS_USER_HEURISTIC_PATTERNS = [
+    /请(?:你)?(?:确认|拍板|选择|决定|回复|告知|提供|补充|验收)/,
+    /你倾向(?:于)?哪|选择哪个方案|哪(?:个|种)方案|是否同意|是否确认/,
+    /等待你(?:的)?(?:确认|回复|决定|反馈|验收|选择)/,
+    /\b(?:which option|would you like|please confirm|let me know (?:which|what|if))\b/i,
+    /(?:直接)?回复\s*Q\d+/i,
+    /\bQ\d+\s*[–—~\-]\s*Q\d+\b/i,
+  ];
 
   const UNFINISHED_HANDOFF_PATTERNS = [
     /如需继续推进/,
@@ -3009,6 +3035,17 @@
         return { type: 'done', fingerprint: '', reason: '', rawLine: cleaned };
       }
 
+      const mNeedsUser = cleaned.match(SENTINEL_PATTERNS.needsUser);
+      if (mNeedsUser) {
+        return {
+          type: 'needs_user',
+          fingerprint: '',
+          reason: (mNeedsUser[1] || mNeedsUser[2] || '等待你的回复或决策').trim(),
+          rawLine: cleaned,
+          heuristic: false,
+        };
+      }
+
       const mHuman = cleaned.match(SENTINEL_PATTERNS.humanOrBlocked);
       if (mHuman) {
         return {
@@ -3039,6 +3076,22 @@
           fingerprint: '',
           reason: '检测到未收口早停话术',
           rawLine: lines[lines.length - 1].slice(0, 80),
+        };
+      }
+    } else {
+      // 非托管协作对话未带显式哨兵时，按末尾问句或协作提示词做弱提示兜底
+      const tailLines = lines.slice(-3);
+      const tailJoined = tailLines.join('\n');
+      const lastCleaned = cleanSentinelCandidateLine(tailLines[tailLines.length - 1] || '');
+      const endsWithQuestion = lastCleaned.length >= 6 && /[？?]$/.test(lastCleaned);
+      const matchesPrompt = NEEDS_USER_HEURISTIC_PATTERNS.some((re) => re.test(tailJoined));
+      if (endsWithQuestion || matchesPrompt) {
+        return {
+          type: 'needs_user',
+          fingerprint: '',
+          reason: '疑似等待你的回复',
+          rawLine: lastCleaned,
+          heuristic: true,
         };
       }
     }
@@ -3541,16 +3594,21 @@
     }
 
     if (isGeminiGenerating()) {
-      // 用户或模型开始了新一轮生成时，自动解除之前的 AUTOPILOT_DONE 停刷态
-      if (autopilotStatus === 'done') {
+      // 用户或模型开始了新一轮生成时，自动解除之前的 done / needs_user 态
+      if (autopilotStatus === 'done' || autopilotStatus === 'needs_user') {
+        const prevStatus = autopilotStatus;
         autopilotStatus = 'idle';
         autopilotReason = '';
-        autopilotCount = 0;
-        autopilotLastFp = '';
-        autopilotSameFpCount = 0;
+        if (prevStatus === 'done') {
+          autopilotCount = 0;
+          autopilotLastFp = '';
+          autopilotSameFpCount = 0;
+          resetNormalRefresh('检测到新一轮生成，解除 AUTOPILOT_DONE 停刷态');
+        }
         persistTabState();
-        resetNormalRefresh('检测到新一轮生成，解除 AUTOPILOT_DONE 停刷态');
+        syncCurrentTabStatusIfChanged();
         updateAutopilotUI();
+        updateCollapsedPillUI();
       }
       stuckComposerTextValue = '';
       stuckComposerTextFirstSeenAt = 0;
@@ -3616,6 +3674,24 @@
       updateCollapsedPillUI();
       updateUsageUI(true);
       log('检测到 AUTOPILOT_DONE，任务已全部完成，自动停止定时刷新与续跑');
+      return;
+    }
+
+    if (sentinel.type === 'needs_user') {
+      // 待人工断点严禁自动续跑，立即取消待发送定时器并同步橙色状态
+      const nextReason = sentinel.reason || '等待你的回复或决策';
+      if (autopilotStatus === 'needs_user' && autopilotReason === nextReason) {
+        return;
+      }
+      cancelPendingAutopilot('检测到待人工介入');
+      rememberHandledSentinelKey(sentinelKey);
+      autopilotStatus = 'needs_user';
+      autopilotReason = nextReason;
+      persistTabState();
+      syncCurrentTabStatusIfChanged();
+      updateAutopilotUI();
+      updateCollapsedPillUI();
+      log(`检测到待人工状态：${nextReason}`);
       return;
     }
 
@@ -3687,7 +3763,9 @@
       pendingAutopilotKey = sentinelKey;
       autopilotStatus = 'pending';
       autopilotReason = sentinel.fingerprint || sentinel.reason || '准备续跑';
+      syncCurrentTabStatusIfChanged();
       updateAutopilotUI();
+      updateCollapsedPillUI();
 
       log(
         `检测到 ${sentinel.rawLine}（第 ${autopilotCount + 1}/${
@@ -5913,6 +5991,8 @@
         return '#34d399';
       case 'done':
         return '#60a5fa';
+      case 'needs_user':
+        return '#fb923c';
       case 'quota':
         return '#c084fc';
       case 'stuck':
@@ -6170,6 +6250,7 @@
     if (enabled) {
       if (!isChatPage()) dotColor = '#71717a';
       else if (autopilotStatus === 'done') dotColor = '#60a5fa';
+      else if (autopilotStatus === 'needs_user') dotColor = '#fb923c';
       else if (refreshMode === 'stuck_watch') dotColor = '#f59e0b';
       else if (refreshMode === 'quota_wait') dotColor = '#c084fc';
       else dotColor = '#34d399';
@@ -6293,6 +6374,12 @@
         autopilotMetaEl.style.color = '#93c5fd';
         setQuietSwitchVisual(autopilotSwitchEl, true, '#2563eb');
         autopilotBtn.title = '检测到 AUTOPILOT_DONE，已自动停止刷新与续跑（点击可重置恢复）';
+        break;
+      case 'needs_user':
+        autopilotMetaEl.textContent = '待你处理';
+        autopilotMetaEl.style.color = '#fdba74';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#ea580c');
+        autopilotBtn.title = autopilotReason || '当前对话等待你的回复或决策（不会自动续跑）';
         break;
       case 'limit_reached':
         autopilotMetaEl.textContent = `达上限 ${autopilotCount}`;
