@@ -1,17 +1,15 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.27.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，内置跨 Tab 无刷新原地热更新（单 Tab 拉取全页同步），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
+// @version      2.27.1
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @grant        GM_xmlhttpRequest
 // @grant        window.focus
-// @connect      raw.githubusercontent.com
 // @run-at       document-start
 // @homepageURL  https://github.com/pengjiaxusz/gemini-auto-allow-clicker
 // @supportURL   https://github.com/pengjiaxusz/gemini-auto-allow-clicker/issues
@@ -22,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '2.26.1';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.27.1';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -567,18 +565,6 @@
     autoPresetMaxAttemptsPerRoute: 4, // 单次路由会话中每项预设的最大尝试次数
 
     // ===== 内置跨 Tab 无刷新原地热更新 =====
-    hotUpdateEnabledStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_ENABLED_V1__',
-    hotUpdateBundleStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_BUNDLE_V1__',
-    hotUpdateMetaStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_META_V1__',
-    hotUpdateSignalStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_SIGNAL_V1__',
-    hotUpdateChannelName: '__gemini_auto_allow_hot_update_v1__',
-    hotUpdateSourceUrl:
-      'https://raw.githubusercontent.com/pengjiaxusz/gemini-auto-allow-clicker/main/gemini-auto-allow-clicker.user.js',
-    hotUpdateCheckIntervalMs: 15 * 60 * 1000, // 跨 Tab 共享检查间隔：15 分钟仅前台 Tab 拉取 1 次
-    hotUpdatePollIntervalMs: 60 * 1000, // 本地检查窗口与缓存的轮询间隔（1 分钟）
-    hotUpdateRequestTimeoutMs: 15 * 1000, // 拉取远端脚本超时时间（15 秒）
-    hotUpdateMinCodeLength: 10000, // 远端脚本最小有效长度（防 HTML 错误页或截断）
-    hotUpdateMaxCodeLength: 2 * 1024 * 1024, // 远端脚本最大有效长度上限（2MB）
   };
 
   const IS_TOP = window.self === window.top;
@@ -889,9 +875,6 @@
   let autoPresetBtn = null;
   let autoPresetMetaEl = null;
   let autoPresetSwitchEl = null;
-  let hotUpdateBtn = null;
-  let hotUpdateMetaEl = null;
-  let hotUpdateSwitchEl = null;
   let versionBadgeBtnEl = null;
   let accountsHeaderEl = null;
   let sortCycleBtnEl = null;
@@ -2506,16 +2489,7 @@
         updateUsageUI(true);
       } else if (e.key === CONFIG.uiPosStorageKey) {
         syncUILayoutFromStorage();
-      } else if (e.key === CONFIG.hotUpdateEnabledStorageKey) {
-        hotUpdateEnabled = loadHotUpdateEnabled();
-        updateHotUpdateUI();
-      } else if (e.key === CONFIG.hotUpdateSignalStorageKey && e.newValue) {
-        try {
-          const sig = JSON.parse(e.newValue);
-          if (sig && sig.sourceTabId !== TAB_ID) {
-            void tryApplyCachedHotUpdate('跨 Tab 存储广播热更新');
-          }
-        } catch {}
+
       }
     });
   }
@@ -4108,213 +4082,7 @@
 
   // ================== 内置跨 Tab 无刷新原地热更新与生命周期卸载 ==================
 
-  let hotUpdateChannel = null;
-  let hotUpdateApplying = false;
-  let hotUpdateChecking = false;
-  let hotUpdateStatus = 'idle'; // 'idle' | 'checking' | 'up_to_date' | 'updated' | 'csp_blocked' | 'error'
-  let hotUpdateStatusDetail = '';
-
-  function loadHotUpdateEnabled() {
-    try {
-      const saved = localStorage.getItem(CONFIG.hotUpdateEnabledStorageKey);
-      if (saved === '0' || saved === 'false') return false;
-      if (saved === '1' || saved === 'true') return true;
-    } catch {}
-    const gmSaved = readGmStorageRaw(CONFIG.hotUpdateEnabledStorageKey);
-    if (gmSaved === '0' || gmSaved === 'false') {
-      try {
-        localStorage.setItem(CONFIG.hotUpdateEnabledStorageKey, '0');
-      } catch {}
-      return false;
-    }
-    if (gmSaved === '1' || gmSaved === 'true') {
-      try {
-        localStorage.setItem(CONFIG.hotUpdateEnabledStorageKey, '1');
-      } catch {}
-      return true;
-    }
-    return true;
-  }
-
-  function saveHotUpdateEnabled(nextEnabled) {
-    const raw = nextEnabled ? '1' : '0';
-    try {
-      localStorage.setItem(CONFIG.hotUpdateEnabledStorageKey, raw);
-    } catch {}
-    writeGmStorageRaw(CONFIG.hotUpdateEnabledStorageKey, raw);
-  }
-
-  let hotUpdateEnabled = loadHotUpdateEnabled();
-
-  function extractScriptVersionFromSource(code) {
-    if (typeof code !== 'string' || !code) return '';
-    const headerMatch = code.match(/\/\/\s*==UserScript==([\s\S]*?)\/\/\s*==\/UserScript==/);
-    if (!headerMatch) return '';
-    const verMatch = headerMatch[1].match(/^\/\/\s*@version\s+([^\s]+)/m);
-    return verMatch && verMatch[1] ? verMatch[1].trim() : '';
-  }
-
-  function compareSemver(a, b) {
-    const parseParts = (ver) =>
-      String(ver || '')
-        .trim()
-        .replace(/^v/i, '')
-        .split('-')[0]
-        .split('.')
-        .map((n) => parseInt(n, 10) || 0);
-    const pa = parseParts(a);
-    const pb = parseParts(b);
-    const len = Math.max(pa.length, pb.length, 3);
-    for (let i = 0; i < len; i += 1) {
-      const va = pa[i] || 0;
-      const vb = pb[i] || 0;
-      if (va > vb) return 1;
-      if (va < vb) return -1;
-    }
-    return 0;
-  }
-
-  function readHotUpdateMeta() {
-    const parseMeta = (raw) => {
-      if (!raw || typeof raw !== 'string') return null;
-      try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : null;
-      } catch {
-        return null;
-      }
-    };
-    let localMeta = null;
-    try {
-      localMeta = parseMeta(localStorage.getItem(CONFIG.hotUpdateMetaStorageKey));
-    } catch {}
-    const gmMeta = parseMeta(readGmStorageRaw(CONFIG.hotUpdateMetaStorageKey));
-    if (localMeta && gmMeta) {
-      return (Number(gmMeta.lastCheckAt) || 0) > (Number(localMeta.lastCheckAt) || 0)
-        ? gmMeta
-        : localMeta;
-    }
-    return localMeta || gmMeta || { lastCheckAt: 0, etag: '', failedVersion: '', latestVersion: '' };
-  }
-
-  function writeHotUpdateMeta(patch) {
-    const next = { ...readHotUpdateMeta(), ...(patch || {}) };
-    const serialized = JSON.stringify(next);
-    try {
-      localStorage.setItem(CONFIG.hotUpdateMetaStorageKey, serialized);
-    } catch {}
-    writeGmStorageRaw(CONFIG.hotUpdateMetaStorageKey, serialized);
-    return next;
-  }
-
-  function readCachedHotUpdateBundle() {
-    const parseBundle = (raw) => {
-      if (!raw || typeof raw !== 'string') return null;
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed.version === 'string' && typeof parsed.code === 'string') {
-          return parsed;
-        }
-      } catch {}
-      return null;
-    };
-    const gmBundle = parseBundle(readGmStorageRaw(CONFIG.hotUpdateBundleStorageKey));
-    let localBundle = null;
-    try {
-      localBundle = parseBundle(localStorage.getItem(CONFIG.hotUpdateBundleStorageKey));
-    } catch {}
-
-    if (gmBundle && localBundle) {
-      return compareSemver(gmBundle.version, localBundle.version) >= 0 ? gmBundle : localBundle;
-    }
-    return gmBundle || localBundle || null;
-  }
-
-  function writeCachedHotUpdateBundle(bundle) {
-    const serialized = JSON.stringify(bundle);
-    writeGmStorageRaw(CONFIG.hotUpdateBundleStorageKey, serialized);
-    try {
-      localStorage.setItem(CONFIG.hotUpdateBundleStorageKey, serialized);
-    } catch {}
-  }
-
-  function clearCachedHotUpdateBundle() {
-    writeGmStorageRaw(CONFIG.hotUpdateBundleStorageKey, '');
-    try {
-      localStorage.removeItem(CONFIG.hotUpdateBundleStorageKey);
-    } catch {}
-  }
-
-  function compileHotUpdateRunner(code) {
-    return new Function(
-      'GM_getValue',
-      'GM_setValue',
-      'GM_registerMenuCommand',
-      'GM_xmlhttpRequest',
-      'window',
-      'document',
-      'self',
-      'top',
-      'globalThis',
-      'console',
-      code
-    );
-  }
-
-  function validateRemoteUserscriptBundle(code, minVersion = SCRIPT_VERSION) {
-    if (typeof code !== 'string') {
-      return { ok: false, reason: 'invalid_type', message: '脚本源码不是字符串' };
-    }
-    if (code.length < CONFIG.hotUpdateMinCodeLength || code.length > CONFIG.hotUpdateMaxCodeLength) {
-      return { ok: false, reason: 'invalid_length', message: `脚本长度异常 (${code.length})` };
-    }
-    if (!code.includes('// ==UserScript==') || !code.includes('// ==/UserScript==')) {
-      return { ok: false, reason: 'missing_header', message: '缺少 UserScript 元数据头' };
-    }
-    const version = extractScriptVersionFromSource(code);
-    if (!version) {
-      return { ok: false, reason: 'missing_version', message: '未能解析远端 @version' };
-    }
-    if (compareSemver(version, minVersion) <= 0) {
-      return { ok: false, reason: 'not_newer', version, message: '远端版本不高于当前版本' };
-    }
-    try {
-      const runner = compileHotUpdateRunner(code);
-      return { ok: true, version, runner };
-    } catch (err) {
-      const errName = String(err?.name || '');
-      const errMsg = String(err?.message || err || '');
-      const isCspBlocked =
-        /EvalError|SecurityError/i.test(errName) ||
-        /Content Security Policy|unsafe-eval|TrustedScript/i.test(errMsg);
-      return {
-        ok: false,
-        reason: isCspBlocked ? 'csp_blocked' : 'compile_error',
-        version,
-        error: err,
-        message: errMsg,
-      };
-    }
-  }
-
-  function broadcastHotUpdateSignal(bundle) {
-    const signal = {
-      type: 'HOT_UPDATE_AVAILABLE',
-      version: bundle.version,
-      updatedAt: bundle.updatedAt || Date.now(),
-      sourceTabId: TAB_ID,
-    };
-    if (hotUpdateChannel) {
-      try {
-        hotUpdateChannel.postMessage(signal);
-      } catch {}
-    }
-    try {
-      localStorage.setItem(CONFIG.hotUpdateSignalStorageKey, JSON.stringify(signal));
-    } catch {}
-  }
-
-  function disposeCurrentRuntime(reason = '热更新卸载') {
+  function disposeCurrentRuntime(reason = '运行时卸载') {
     if (runtimeDisposed) return;
     runtimeDisposed = true;
 
@@ -4367,12 +4135,6 @@
       } catch {}
       tabFocusChannel = null;
     }
-    if (hotUpdateChannel) {
-      try {
-        hotUpdateChannel.close();
-      } catch {}
-      hotUpdateChannel = null;
-    }
 
     if (typeof restoreHistoryMethods === 'function') {
       try {
@@ -4407,277 +4169,8 @@
     log(`已卸载旧版运行时 v${SCRIPT_VERSION}（${reason}）`);
   }
 
-  function applyHotUpdateBundle(bundle, triggerLabel = '热更新') {
-    if (!bundle || typeof bundle.code !== 'string' || typeof bundle.version !== 'string') {
-      return false;
-    }
-    if (runtimeDisposed || hotUpdateApplying) return false;
-    if (compareSemver(bundle.version, SCRIPT_VERSION) <= 0) return false;
 
-    const meta = readHotUpdateMeta();
-    if (meta.failedVersion && meta.failedVersion === bundle.version) {
-      log(`版本 v${bundle.version} 曾热更执行失败，已熔断跳过`);
-      return false;
-    }
 
-    const validation = validateRemoteUserscriptBundle(bundle.code, SCRIPT_VERSION);
-    if (!validation.ok) {
-      if (validation.reason === 'csp_blocked') {
-        hotUpdateStatus = 'csp_blocked';
-        hotUpdateStatusDetail = '页面 CSP 拦截原地执行，请通过油猴更新';
-        updateHotUpdateUI();
-      } else if (validation.reason === 'compile_error' && validation.version) {
-        writeHotUpdateMeta({ failedVersion: validation.version });
-        hotUpdateStatus = 'error';
-        hotUpdateStatusDetail = `v${validation.version} 编译失败已跳过`;
-        updateHotUpdateUI();
-      }
-      log(`热更新校验未通过 (${validation.reason}): ${validation.message || ''}`);
-      return false;
-    }
-
-    hotUpdateApplying = true;
-    const gmGet = typeof GM_getValue === 'function' ? GM_getValue : undefined;
-    const gmSet = typeof GM_setValue === 'function' ? GM_setValue : undefined;
-    const gmReg = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : undefined;
-    const gmXhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined;
-
-    globalThis.__GEMINI_AUTO_ALLOW_HOT_BOOT_META__ = {
-      fromVersion: SCRIPT_VERSION,
-      toVersion: validation.version,
-      trigger: triggerLabel,
-      updatedAt: Date.now(),
-    };
-
-    disposeCurrentRuntime(`${triggerLabel} -> v${validation.version}`);
-
-    try {
-      validation.runner(
-        gmGet,
-        gmSet,
-        gmReg,
-        gmXhr,
-        window,
-        document,
-        self,
-        top,
-        globalThis,
-        console
-      );
-      return true;
-    } catch (err) {
-      writeHotUpdateMeta({ failedVersion: validation.version });
-      console.error(`[Gemini Auto Allow] 热更新执行 v${validation.version} 失败:`, err);
-      return false;
-    }
-  }
-
-  function tryApplyCachedHotUpdate(triggerLabel = '缓存热更新') {
-    if (!IS_TOP || !hotUpdateEnabled || runtimeDisposed || hotUpdateApplying) return false;
-    const cached = readCachedHotUpdateBundle();
-    if (!cached) return false;
-    if (compareSemver(cached.version, SCRIPT_VERSION) <= 0) {
-      // 油猴本体已升级到不低于缓存版本时，清理陈旧热更缓存释放存储
-      clearCachedHotUpdateBundle();
-      return false;
-    }
-    return applyHotUpdateBundle(cached, triggerLabel);
-  }
-
-  function fetchRemoteUserscript(etag = '') {
-    const bustUrl = `${CONFIG.hotUpdateSourceUrl}${
-      CONFIG.hotUpdateSourceUrl.includes('?') ? '&' : '?'
-    }_t=${Date.now()}`;
-    const headers = { 'Cache-Control': 'no-cache' };
-    if (etag) headers['If-None-Match'] = etag;
-
-    if (typeof GM_xmlhttpRequest === 'function') {
-      return new Promise((resolve, reject) => {
-        try {
-          GM_xmlhttpRequest({
-            method: 'GET',
-            url: bustUrl,
-            headers,
-            timeout: CONFIG.hotUpdateRequestTimeoutMs,
-            onload: (res) => {
-              const rawHeaders = String(res.responseHeaders || '');
-              const etagMatch = rawHeaders.match(/^etag:\s*(.+)$/im);
-              resolve({
-                status: Number(res.status) || 0,
-                text: typeof res.responseText === 'string' ? res.responseText : '',
-                etag: etagMatch ? etagMatch[1].trim() : '',
-              });
-            },
-            onerror: () => reject(new Error('GM_xmlhttpRequest 网络请求失败')),
-            ontimeout: () => reject(new Error('GM_xmlhttpRequest 请求超时')),
-          });
-        } catch (err) {
-          reject(err);
-        }
-      });
-    }
-
-    if (typeof fetch === 'function') {
-      return fetch(bustUrl, { cache: 'no-store', headers }).then(async (res) => ({
-        status: res.status,
-        text: res.status === 304 ? '' : await res.text(),
-        etag: res.headers?.get?.('etag') || '',
-      }));
-    }
-
-    return Promise.reject(new Error('当前环境不支持 GM_xmlhttpRequest 或 fetch'));
-  }
-
-  async function checkForHotUpdate({ manual = false, force = false } = {}) {
-    if (!IS_TOP || runtimeDisposed || hotUpdateChecking || hotUpdateApplying) {
-      return { updated: false, reason: 'busy_or_disposed' };
-    }
-    if (!manual && !hotUpdateEnabled) {
-      return { updated: false, reason: 'disabled' };
-    }
-
-    // 先检查本地共享缓存是否已有其他 Tab 拉取的新版，零流量直接升级
-    if (tryApplyCachedHotUpdate(manual ? '手动触发命中本地缓存' : '轮询命中本地缓存')) {
-      return { updated: true, reason: 'applied_from_cache' };
-    }
-
-    const now = Date.now();
-    const meta = readHotUpdateMeta();
-
-    // 自动检查模式：仅前台可见 Tab 且超过全局冷却间隔才发起唯一一次网络请求，节省多 Tab 流量
-    if (!manual && !force) {
-      if (getRealTabHidden()) {
-        return { updated: false, reason: 'background_tab' };
-      }
-      if (now - (Number(meta.lastCheckAt) || 0) < CONFIG.hotUpdateCheckIntervalMs) {
-        return { updated: false, reason: 'cooldown' };
-      }
-    }
-
-    hotUpdateChecking = true;
-    hotUpdateStatus = 'checking';
-    hotUpdateStatusDetail = '正在检查新版本...';
-    updateHotUpdateUI();
-
-    try {
-      // 抢先写入检查时间戳，阻止其他前台 Tab 在同一瞬间重复拉取
-      writeHotUpdateMeta({ lastCheckAt: Date.now() });
-
-      const resp = await fetchRemoteUserscript(manual ? '' : meta.etag || '');
-      if (runtimeDisposed) return { updated: false, reason: 'disposed' };
-
-      if (resp.status === 304) {
-        hotUpdateStatus = 'up_to_date';
-        hotUpdateStatusDetail = `已是最新 v${SCRIPT_VERSION}`;
-        return { updated: false, reason: 'not_modified', version: SCRIPT_VERSION };
-      }
-
-      if (resp.status < 200 || resp.status >= 300) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-
-      const remoteVersion = extractScriptVersionFromSource(resp.text);
-      if (!remoteVersion) {
-        throw new Error('远端文件缺少有效 @version');
-      }
-
-      writeHotUpdateMeta({
-        lastCheckAt: Date.now(),
-        etag: resp.etag || meta.etag || '',
-        latestVersion: remoteVersion,
-      });
-
-      if (compareSemver(remoteVersion, SCRIPT_VERSION) <= 0) {
-        hotUpdateStatus = 'up_to_date';
-        hotUpdateStatusDetail = `已是最新 v${SCRIPT_VERSION}`;
-        log(`热更新检查完成：当前已是最新版本 v${SCRIPT_VERSION}`);
-        return { updated: false, reason: 'up_to_date', version: remoteVersion };
-      }
-
-      const validation = validateRemoteUserscriptBundle(resp.text, SCRIPT_VERSION);
-      if (!validation.ok) {
-        if (validation.reason === 'csp_blocked') {
-          hotUpdateStatus = 'csp_blocked';
-          hotUpdateStatusDetail = '页面 CSP 禁止原地执行，请用油猴更新';
-        } else {
-          hotUpdateStatus = 'error';
-          hotUpdateStatusDetail = `远端 v${remoteVersion} 校验失败`;
-        }
-        return { updated: false, reason: validation.reason, version: remoteVersion };
-      }
-
-      const bundle = {
-        version: remoteVersion,
-        code: resp.text,
-        updatedAt: Date.now(),
-        etag: resp.etag || '',
-        sourceTabId: TAB_ID,
-      };
-      writeCachedHotUpdateBundle(bundle);
-      broadcastHotUpdateSignal(bundle);
-      log(`发现新版本 v${remoteVersion}，已写入共享缓存并通知其他 Tab 原地热更新`);
-
-      const applied = applyHotUpdateBundle(bundle, manual ? '手动检查热更新' : '定时检查热更新');
-      return { updated: applied, reason: applied ? 'updated' : 'apply_failed', version: remoteVersion };
-    } catch (err) {
-      hotUpdateStatus = 'error';
-      hotUpdateStatusDetail = `检查失败: ${String(err?.message || err || '未知错误')}`;
-      log('热更新检查异常:', err);
-      return { updated: false, reason: 'fetch_error', error: err };
-    } finally {
-      hotUpdateChecking = false;
-      if (!runtimeDisposed) {
-        updateHotUpdateUI();
-      }
-    }
-  }
-
-  function setHotUpdateEnabled(nextState) {
-    hotUpdateEnabled = Boolean(nextState);
-    saveHotUpdateEnabled(hotUpdateEnabled);
-    updateHotUpdateUI();
-    if (hotUpdateEnabled) {
-      void checkForHotUpdate({ manual: false });
-    }
-    log(hotUpdateEnabled ? '已开启内置跨 Tab 自动热更新' : '已关闭内置跨 Tab 自动热更新');
-  }
-
-  function startHotUpdateLoop() {
-    if (!IS_TOP) return;
-    if (typeof BroadcastChannel === 'function') {
-      try {
-        hotUpdateChannel = new BroadcastChannel(CONFIG.hotUpdateChannelName);
-        addManagedListener(hotUpdateChannel, 'message', (e) => {
-          if (runtimeDisposed) return;
-          const data = e.data;
-          if (data && data.type === 'HOT_UPDATE_AVAILABLE' && data.sourceTabId !== TAB_ID) {
-            void tryApplyCachedHotUpdate('跨 Tab BroadcastChannel 热更新');
-          }
-        });
-      } catch {}
-    }
-
-    // 切回前台时立即检查本地缓存与冷却窗口
-    tabActivatedListeners.add(() => {
-      if (runtimeDisposed || !hotUpdateEnabled) return;
-      if (!tryApplyCachedHotUpdate('切回前台补齐热更新')) {
-        void checkForHotUpdate({ manual: false });
-      }
-    });
-
-    // 首次延迟 4 秒触发轻量检查，避免阻塞页面首屏渲染
-    managedSetTimeout(() => {
-      if (hotUpdateEnabled) {
-        void checkForHotUpdate({ manual: false });
-      }
-    }, 4000);
-
-    managedSetInterval(() => {
-      if (hotUpdateEnabled) {
-        void checkForHotUpdate({ manual: false });
-      }
-    }, CONFIG.hotUpdatePollIntervalMs);
-  }
 
   // ================== 用量拉取与解析（支持多账号代刷） ==================
 
@@ -6451,51 +5944,6 @@
   }
 
 
-  function updateHotUpdateUI() {
-    const bootMeta = globalThis.__GEMINI_AUTO_ALLOW_HOT_BOOT_META__;
-    const isHotBooted = Boolean(bootMeta && bootMeta.toVersion === SCRIPT_VERSION);
-
-    if (versionBadgeBtnEl) {
-      versionBadgeBtnEl.textContent = isHotBooted ? `v${SCRIPT_VERSION} ⚡` : `v${SCRIPT_VERSION}`;
-      versionBadgeBtnEl.title = isHotBooted
-        ? `当前由热更新运行（${bootMeta.fromVersion} -> ${bootMeta.toVersion}），点击立即检查跨 Tab 热更新`
-        : `当前版本 v${SCRIPT_VERSION}，点击立即检查并跨 Tab 无刷新热更新`;
-    }
-
-    if (!hotUpdateBtn || !hotUpdateMetaEl || !hotUpdateSwitchEl) return;
-
-    if (!hotUpdateEnabled) {
-      hotUpdateMetaEl.textContent = `已关闭 · v${SCRIPT_VERSION}`;
-      hotUpdateMetaEl.style.color = '#71717a';
-      setQuietSwitchVisual(hotUpdateSwitchEl, false);
-      hotUpdateBtn.title = '点击开启内置跨 Tab 无刷新自动热更新（全局保存）';
-      return;
-    }
-
-    setQuietSwitchVisual(hotUpdateSwitchEl, true, '#8b5cf6');
-    if (hotUpdateStatus === 'checking') {
-      hotUpdateMetaEl.textContent = '检查中...';
-      hotUpdateMetaEl.style.color = '#c4b5fd';
-      hotUpdateBtn.title = '正在拉取最新脚本并同步到全部标签页...';
-    } else if (hotUpdateStatus === 'csp_blocked') {
-      hotUpdateMetaEl.textContent = 'CSP 受限';
-      hotUpdateMetaEl.style.color = '#fbbf24';
-      hotUpdateBtn.title = hotUpdateStatusDetail || '页面 CSP 拦截原地执行，请通过油猴更新';
-    } else if (hotUpdateStatus === 'error') {
-      hotUpdateMetaEl.textContent = `重试中 · v${SCRIPT_VERSION}`;
-      hotUpdateMetaEl.style.color = '#fca5a5';
-      hotUpdateBtn.title = hotUpdateStatusDetail || '热更新检查失败，稍后自动重试';
-    } else if (isHotBooted) {
-      hotUpdateMetaEl.textContent = `已热更 v${SCRIPT_VERSION}`;
-      hotUpdateMetaEl.style.color = '#4ade80';
-      hotUpdateBtn.title = '已开启：一个标签页更新后，其他全部标签页免刷新自动原地热更';
-    } else {
-      hotUpdateMetaEl.textContent = `v${SCRIPT_VERSION}`;
-      hotUpdateMetaEl.style.color = '#a1a1aa';
-      hotUpdateBtn.title = '已开启：单标签页定时拉取并跨 Tab 免刷新同步热更新（点击顶部版本号可立即检查）';
-    }
-  }
-
   function updateToggleUI() {
     if (!toggleBtn || !toggleMetaEl || !toggleSwitchEl) return;
 
@@ -7580,11 +7028,7 @@
       transition: 'background 0.14s ease, color 0.14s ease',
       WebkitTapHighlightColor: 'transparent',
     });
-    bindGhostButtonHover(versionBadgeBtn, 'rgba(139, 92, 246, 0.22)');
-    versionBadgeBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      void checkForHotUpdate({ manual: true });
-    });
+    versionBadgeBtn.title = `当前版本 v${SCRIPT_VERSION}（通过油猴自动/手动检查更新）`;
     brandWrap.appendChild(versionBadgeBtn);
 
     const ghostBtnBase = {
@@ -7756,20 +7200,6 @@
       setAutoPresetEnabled(!autoPresetEnabled);
     });
 
-    const hotUpdateRow = buildSwitchRow(
-      'hot-update',
-      '自动热更新',
-      '单标签页拉取新版本后，其他全部标签页免刷新自动原地热更新（全局持久化）'
-    );
-    hotUpdateRow.rowBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      setHotUpdateEnabled(!hotUpdateEnabled);
-    });
-
-    switchCard.appendChild(autoRow.rowBtn);
-    switchCard.appendChild(apRow.rowBtn);
-    switchCard.appendChild(presetRow.rowBtn);
-    switchCard.appendChild(hotUpdateRow.rowBtn);
 
     // 账号分区栏（左：纯文本计数；右：单按钮循环切换排序）
     const sectionBar = document.createElement('div');
@@ -7961,9 +7391,6 @@
     autoPresetBtn = presetRow.rowBtn;
     autoPresetMetaEl = presetRow.metaEl;
     autoPresetSwitchEl = presetRow.swEl;
-    hotUpdateBtn = hotUpdateRow.rowBtn;
-    hotUpdateMetaEl = hotUpdateRow.metaEl;
-    hotUpdateSwitchEl = hotUpdateRow.swEl;
     versionBadgeBtnEl = versionBadgeBtn;
     accountsHeaderEl = accSectionHeader;
     sortCycleBtnEl = sortCycleBtn;
@@ -8007,7 +7434,6 @@
     updateToggleUI();
     updateAutopilotUI();
     updateAutoPresetUI();
-    updateHotUpdateUI();
     window.requestAnimationFrame(() => applyUIPosition(uiLayoutState.collapsed));
   }
 
@@ -8019,8 +7445,6 @@
         toggleAutoAllow: () => setEnabled(!enabled),
         toggleAutopilot: () => setAutopilotEnabled(!autopilotEnabled),
         toggleAutoPreset: () => setAutoPresetEnabled(!autoPresetEnabled),
-        checkHotUpdate: () => void checkForHotUpdate({ manual: true }),
-        toggleHotUpdate: () => setHotUpdateEnabled(!hotUpdateEnabled),
         resetAutopilot: () => resetAutopilotState('菜单手动重置'),
         refreshUsage: () => refreshUsage(true, true),
         clearOtherAccounts: () => clearOtherAccountsFromRegistry(),
@@ -8055,8 +7479,6 @@
         bindMenu('切换当前 Tab Auto Allow 开关', 'toggleAutoAllow');
         bindMenu('切换当前 Tab Autopilot 自动续跑', 'toggleAutopilot');
         bindMenu('切换新对话自动 Neon/任务模式', 'toggleAutoPreset');
-        bindMenu('立即检查并跨 Tab 热更新', 'checkHotUpdate');
-        bindMenu('切换内置自动热更新', 'toggleHotUpdate');
         bindMenu('重置当前 Tab Autopilot 续跑计数/熔断', 'resetAutopilot');
         bindMenu('手动刷新所有已打开账号额度', 'refreshUsage');
         bindMenu('清空列表中的其他账号记录', 'clearOtherAccounts');
@@ -8348,10 +7770,6 @@
   }
 
   function init() {
-    // 若本地缓存已存在更新版本且开启了自动热更新，直接原地引导启动新版
-    if (IS_TOP && hotUpdateEnabled && tryApplyCachedHotUpdate('启动命中本地缓存热更新')) {
-      return;
-    }
 
     // 防御：若页面上存在旧版残留实例，先执行卸载再接管
     if (
@@ -8385,7 +7803,6 @@
     }
     startAutoRefreshLoop();
     startUsageAndRegistryLoop();
-    startHotUpdateLoop();
 
     scheduleScan();
     managedSetInterval(() => {
@@ -8444,19 +7861,7 @@
       setAutoPresetEnabled,
       resetAutoPresetRouteState,
       SCRIPT_VERSION,
-      extractScriptVersionFromSource,
-      compareSemver,
-      validateRemoteUserscriptBundle,
-      readCachedHotUpdateBundle,
-      writeCachedHotUpdateBundle,
-      clearCachedHotUpdateBundle,
-      readHotUpdateMeta,
-      applyHotUpdateBundle,
-      tryApplyCachedHotUpdate,
-      checkForHotUpdate,
-      setHotUpdateEnabled,
       disposeCurrentRuntime,
-      startHotUpdateLoop,
       isRuntimeDisposed: () => runtimeDisposed,
       getUsageState: () => ({ ...usageState }),
       getRuntimeState: () => ({
@@ -8475,8 +7880,6 @@
         autoPresetTaskDone: autoPresetRouteState.taskDone,
         autoPresetModelDone: autoPresetRouteState.modelDone,
         autoPresetMenuOpenInFlight: autoPresetRouteState.menuOpenInFlight,
-        hotUpdateEnabled,
-        hotUpdateStatus,
         runtimeDisposed,
       }),
       setRuntimeStateForTest: (patch = {}) => {
