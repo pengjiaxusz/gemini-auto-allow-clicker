@@ -1,15 +1,17 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.25.0
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
+// @version      2.26.0
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，内置跨 Tab 无刷新原地热更新（单 Tab 拉取全页同步），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
 // @grant        window.focus
+// @connect      raw.githubusercontent.com
 // @run-at       document-start
 // @homepageURL  https://github.com/pengjiaxusz/gemini-auto-allow-clicker
 // @supportURL   https://github.com/pengjiaxusz/gemini-auto-allow-clicker/issues
@@ -19,6 +21,40 @@
 
 (() => {
   'use strict';
+
+  const SCRIPT_VERSION = '2.26.0';
+  const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  let runtimeDisposed = false;
+  const managedIntervals = new Set();
+  const managedTimeouts = new Set();
+  const managedListeners = [];
+  const activeObservers = new Set();
+  let restoreHistoryMethods = null;
+
+  function addManagedListener(target, type, handler, options) {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    target.addEventListener(type, handler, options);
+    managedListeners.push({ target, type, handler, options });
+  }
+
+  function managedSetInterval(fn, ms) {
+    const id = window.setInterval(() => {
+      if (runtimeDisposed) return;
+      fn();
+    }, ms);
+    managedIntervals.add(id);
+    return id;
+  }
+
+  function managedSetTimeout(fn, ms) {
+    const id = window.setTimeout(() => {
+      managedTimeouts.delete(id);
+      if (runtimeDisposed) return;
+      fn();
+    }, ms);
+    managedTimeouts.add(id);
+    return id;
+  }
 
   // ================== Google /sorry/ 验证页自动退避跳回 ==================
 
@@ -308,33 +344,51 @@
     }
   }
 
-  // 1. 最早时机伪装页面可见性，防止页面切到后台或最小化时 Gemini 前端主动暂停流式输出/轮询
+  // 1. 最早时机伪装页面可见性（通过全局桥接确保热更新幂等且不残留旧监听）
   function spoofPageVisibility() {
     try {
-      Object.defineProperty(document, 'hidden', {
-        get: () => false,
-        configurable: true,
-      });
-      Object.defineProperty(document, 'visibilityState', {
-        get: () => 'visible',
-        configurable: true,
-      });
-      Object.defineProperty(document, 'webkitHidden', {
-        get: () => false,
-        configurable: true,
-      });
-      Object.defineProperty(document, 'webkitVisibilityState', {
-        get: () => 'visible',
-        configurable: true,
-      });
-
-      const blockVisibilityEvent = (e) => {
-        handleRealVisibilityChange();
-        e.stopImmediatePropagation();
+      if (!globalThis.__GEMINI_AUTO_ALLOW_VISIBILITY_BRIDGE__) {
+        globalThis.__GEMINI_AUTO_ALLOW_VISIBILITY_BRIDGE__ = {
+          onVisibilityChange: null,
+          installed: false,
+        };
+      }
+      const bridge = globalThis.__GEMINI_AUTO_ALLOW_VISIBILITY_BRIDGE__;
+      bridge.onVisibilityChange = () => {
+        if (!runtimeDisposed) {
+          handleRealVisibilityChange();
+        }
       };
-      document.addEventListener('visibilitychange', blockVisibilityEvent, true);
-      document.addEventListener('webkitvisibilitychange', blockVisibilityEvent, true);
-      window.addEventListener('visibilitychange', blockVisibilityEvent, true);
+
+      if (!bridge.installed) {
+        bridge.installed = true;
+        Object.defineProperty(document, 'hidden', {
+          get: () => false,
+          configurable: true,
+        });
+        Object.defineProperty(document, 'visibilityState', {
+          get: () => 'visible',
+          configurable: true,
+        });
+        Object.defineProperty(document, 'webkitHidden', {
+          get: () => false,
+          configurable: true,
+        });
+        Object.defineProperty(document, 'webkitVisibilityState', {
+          get: () => 'visible',
+          configurable: true,
+        });
+
+        const blockVisibilityEvent = (e) => {
+          if (typeof bridge.onVisibilityChange === 'function') {
+            bridge.onVisibilityChange();
+          }
+          e.stopImmediatePropagation();
+        };
+        document.addEventListener('visibilitychange', blockVisibilityEvent, true);
+        document.addEventListener('webkitvisibilitychange', blockVisibilityEvent, true);
+        window.addEventListener('visibilitychange', blockVisibilityEvent, true);
+      }
     } catch (err) {
       console.warn('[Gemini Auto Allow] 可见性伪装注入异常:', err);
     }
@@ -508,6 +562,20 @@
     autoPresetMenuMaxAttempts: 12, // 等待模型下拉菜单选项的最大轮询次数
     autoPresetActionCooldownMs: 600, // 自动切换动作之间的最小冷却间隔
     autoPresetMaxAttemptsPerRoute: 4, // 单次路由会话中每项预设的最大尝试次数
+
+    // ===== 内置跨 Tab 无刷新原地热更新 =====
+    hotUpdateEnabledStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_ENABLED_V1__',
+    hotUpdateBundleStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_BUNDLE_V1__',
+    hotUpdateMetaStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_META_V1__',
+    hotUpdateSignalStorageKey: '__GEMINI_AUTO_ALLOW_HOT_UPDATE_SIGNAL_V1__',
+    hotUpdateChannelName: '__gemini_auto_allow_hot_update_v1__',
+    hotUpdateSourceUrl:
+      'https://raw.githubusercontent.com/pengjiaxusz/gemini-auto-allow-clicker/main/gemini-auto-allow-clicker.user.js',
+    hotUpdateCheckIntervalMs: 15 * 60 * 1000, // 跨 Tab 共享检查间隔：15 分钟仅前台 Tab 拉取 1 次
+    hotUpdatePollIntervalMs: 60 * 1000, // 本地检查窗口与缓存的轮询间隔（1 分钟）
+    hotUpdateRequestTimeoutMs: 15 * 1000, // 拉取远端脚本超时时间（15 秒）
+    hotUpdateMinCodeLength: 10000, // 远端脚本最小有效长度（防 HTML 错误页或截断）
+    hotUpdateMaxCodeLength: 2 * 1024 * 1024, // 远端脚本最大有效长度上限（2MB）
   };
 
   const IS_TOP = window.self === window.top;
@@ -818,6 +886,10 @@
   let autoPresetBtn = null;
   let autoPresetMetaEl = null;
   let autoPresetSwitchEl = null;
+  let hotUpdateBtn = null;
+  let hotUpdateMetaEl = null;
+  let hotUpdateSwitchEl = null;
+  let versionBadgeBtnEl = null;
   let accountsHeaderEl = null;
   let sortCycleBtnEl = null;
   let accountsListEl = null;
@@ -2096,6 +2168,13 @@
       return;
     }
 
+    // 热更新后本 Tab 已持有同 TAB_ID 的独占存活锁时直接复用，避免误判复制标签页或闪烁离线态
+    if (globalThis.__GEMINI_AUTO_ALLOW_HELD_LOCK_TAB_ID__ === TAB_ID) {
+      tabAliveLockAcquired = true;
+      upsertCurrentTabHeartbeat(false);
+      return;
+    }
+
     const tryAcquire = (candidateId, allowRetryOnDuplicate) => {
       const lockName = `${CONFIG.tabAliveLockPrefix}${candidateId}`;
       navigator.locks
@@ -2117,6 +2196,7 @@
             return;
           }
           tabAliveLockAcquired = true;
+          globalThis.__GEMINI_AUTO_ALLOW_HELD_LOCK_TAB_ID__ = candidateId;
           upsertCurrentTabHeartbeat(false);
           // 保持独占锁直至当前标签页关闭、刷新或崩溃（由浏览器内核自动即时释放）
           return new Promise(() => {});
@@ -2290,10 +2370,11 @@
   }
 
   if (tabFocusChannel) {
-    tabFocusChannel.addEventListener('message', (e) => {
+    addManagedListener(tabFocusChannel, 'message', (e) => {
+      if (runtimeDisposed) return;
       const data = e.data;
       if (data && data.type === 'TAB_CLOSED') {
-        window.setTimeout(() => {
+        managedSetTimeout(() => {
           void reconcileLiveTabsWithLocks(true);
         }, CONFIG.closedTabGraceMs + 150);
         return;
@@ -2302,9 +2383,10 @@
     });
   }
 
-  // 监听跨 Tab 存储广播（全局刷新限流 + 多账号额度实时同步 + 跨 Tab 聚焦）
+  // 监听跨 Tab 存储广播（全局刷新限流 + 多账号额度实时同步 + 跨 Tab 聚焦 + 热更新同步）
   if (IS_TOP) {
-    window.addEventListener('storage', (e) => {
+    addManagedListener(window, 'storage', (e) => {
+      if (runtimeDisposed) return;
       if (e.key === CONFIG.globalRefreshStorageKey && e.newValue) {
         try {
           const rec = JSON.parse(e.newValue);
@@ -2353,6 +2435,16 @@
         updateUsageUI(true);
       } else if (e.key === CONFIG.uiPosStorageKey) {
         syncUILayoutFromStorage();
+      } else if (e.key === CONFIG.hotUpdateEnabledStorageKey) {
+        hotUpdateEnabled = loadHotUpdateEnabled();
+        updateHotUpdateUI();
+      } else if (e.key === CONFIG.hotUpdateSignalStorageKey && e.newValue) {
+        try {
+          const sig = JSON.parse(e.newValue);
+          if (sig && sig.sourceTabId !== TAB_ID) {
+            void tryApplyCachedHotUpdate('跨 Tab 存储广播热更新');
+          }
+        } catch {}
       }
     });
   }
@@ -3941,6 +4033,580 @@
     );
   }
 
+
+  // ================== 内置跨 Tab 无刷新原地热更新与生命周期卸载 ==================
+
+  let hotUpdateChannel = null;
+  let hotUpdateApplying = false;
+  let hotUpdateChecking = false;
+  let hotUpdateStatus = 'idle'; // 'idle' | 'checking' | 'up_to_date' | 'updated' | 'csp_blocked' | 'error'
+  let hotUpdateStatusDetail = '';
+
+  function loadHotUpdateEnabled() {
+    try {
+      const saved = localStorage.getItem(CONFIG.hotUpdateEnabledStorageKey);
+      if (saved === '0' || saved === 'false') return false;
+      if (saved === '1' || saved === 'true') return true;
+    } catch {}
+    const gmSaved = readGmStorageRaw(CONFIG.hotUpdateEnabledStorageKey);
+    if (gmSaved === '0' || gmSaved === 'false') {
+      try {
+        localStorage.setItem(CONFIG.hotUpdateEnabledStorageKey, '0');
+      } catch {}
+      return false;
+    }
+    if (gmSaved === '1' || gmSaved === 'true') {
+      try {
+        localStorage.setItem(CONFIG.hotUpdateEnabledStorageKey, '1');
+      } catch {}
+      return true;
+    }
+    return true;
+  }
+
+  function saveHotUpdateEnabled(nextEnabled) {
+    const raw = nextEnabled ? '1' : '0';
+    try {
+      localStorage.setItem(CONFIG.hotUpdateEnabledStorageKey, raw);
+    } catch {}
+    writeGmStorageRaw(CONFIG.hotUpdateEnabledStorageKey, raw);
+  }
+
+  let hotUpdateEnabled = loadHotUpdateEnabled();
+
+  function extractScriptVersionFromSource(code) {
+    if (typeof code !== 'string' || !code) return '';
+    const headerMatch = code.match(/\/\/\s*==UserScript==([\s\S]*?)\/\/\s*==\/UserScript==/);
+    if (!headerMatch) return '';
+    const verMatch = headerMatch[1].match(/^\/\/\s*@version\s+([^\s]+)/m);
+    return verMatch && verMatch[1] ? verMatch[1].trim() : '';
+  }
+
+  function compareSemver(a, b) {
+    const parseParts = (ver) =>
+      String(ver || '')
+        .trim()
+        .replace(/^v/i, '')
+        .split('-')[0]
+        .split('.')
+        .map((n) => parseInt(n, 10) || 0);
+    const pa = parseParts(a);
+    const pb = parseParts(b);
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i += 1) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va > vb) return 1;
+      if (va < vb) return -1;
+    }
+    return 0;
+  }
+
+  function readHotUpdateMeta() {
+    const parseMeta = (raw) => {
+      if (!raw || typeof raw !== 'string') return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        return null;
+      }
+    };
+    let localMeta = null;
+    try {
+      localMeta = parseMeta(localStorage.getItem(CONFIG.hotUpdateMetaStorageKey));
+    } catch {}
+    const gmMeta = parseMeta(readGmStorageRaw(CONFIG.hotUpdateMetaStorageKey));
+    if (localMeta && gmMeta) {
+      return (Number(gmMeta.lastCheckAt) || 0) > (Number(localMeta.lastCheckAt) || 0)
+        ? gmMeta
+        : localMeta;
+    }
+    return localMeta || gmMeta || { lastCheckAt: 0, etag: '', failedVersion: '', latestVersion: '' };
+  }
+
+  function writeHotUpdateMeta(patch) {
+    const next = { ...readHotUpdateMeta(), ...(patch || {}) };
+    const serialized = JSON.stringify(next);
+    try {
+      localStorage.setItem(CONFIG.hotUpdateMetaStorageKey, serialized);
+    } catch {}
+    writeGmStorageRaw(CONFIG.hotUpdateMetaStorageKey, serialized);
+    return next;
+  }
+
+  function readCachedHotUpdateBundle() {
+    const parseBundle = (raw) => {
+      if (!raw || typeof raw !== 'string') return null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.version === 'string' && typeof parsed.code === 'string') {
+          return parsed;
+        }
+      } catch {}
+      return null;
+    };
+    const gmBundle = parseBundle(readGmStorageRaw(CONFIG.hotUpdateBundleStorageKey));
+    let localBundle = null;
+    try {
+      localBundle = parseBundle(localStorage.getItem(CONFIG.hotUpdateBundleStorageKey));
+    } catch {}
+
+    if (gmBundle && localBundle) {
+      return compareSemver(gmBundle.version, localBundle.version) >= 0 ? gmBundle : localBundle;
+    }
+    return gmBundle || localBundle || null;
+  }
+
+  function writeCachedHotUpdateBundle(bundle) {
+    const serialized = JSON.stringify(bundle);
+    writeGmStorageRaw(CONFIG.hotUpdateBundleStorageKey, serialized);
+    try {
+      localStorage.setItem(CONFIG.hotUpdateBundleStorageKey, serialized);
+    } catch {}
+  }
+
+  function clearCachedHotUpdateBundle() {
+    writeGmStorageRaw(CONFIG.hotUpdateBundleStorageKey, '');
+    try {
+      localStorage.removeItem(CONFIG.hotUpdateBundleStorageKey);
+    } catch {}
+  }
+
+  function compileHotUpdateRunner(code) {
+    return new Function(
+      'GM_getValue',
+      'GM_setValue',
+      'GM_registerMenuCommand',
+      'GM_xmlhttpRequest',
+      'window',
+      'document',
+      'self',
+      'top',
+      'globalThis',
+      'console',
+      code
+    );
+  }
+
+  function validateRemoteUserscriptBundle(code, minVersion = SCRIPT_VERSION) {
+    if (typeof code !== 'string') {
+      return { ok: false, reason: 'invalid_type', message: '脚本源码不是字符串' };
+    }
+    if (code.length < CONFIG.hotUpdateMinCodeLength || code.length > CONFIG.hotUpdateMaxCodeLength) {
+      return { ok: false, reason: 'invalid_length', message: `脚本长度异常 (${code.length})` };
+    }
+    if (!code.includes('// ==UserScript==') || !code.includes('// ==/UserScript==')) {
+      return { ok: false, reason: 'missing_header', message: '缺少 UserScript 元数据头' };
+    }
+    const version = extractScriptVersionFromSource(code);
+    if (!version) {
+      return { ok: false, reason: 'missing_version', message: '未能解析远端 @version' };
+    }
+    if (compareSemver(version, minVersion) <= 0) {
+      return { ok: false, reason: 'not_newer', version, message: '远端版本不高于当前版本' };
+    }
+    try {
+      const runner = compileHotUpdateRunner(code);
+      return { ok: true, version, runner };
+    } catch (err) {
+      const errName = String(err?.name || '');
+      const errMsg = String(err?.message || err || '');
+      const isCspBlocked =
+        /EvalError|SecurityError/i.test(errName) ||
+        /Content Security Policy|unsafe-eval|TrustedScript/i.test(errMsg);
+      return {
+        ok: false,
+        reason: isCspBlocked ? 'csp_blocked' : 'compile_error',
+        version,
+        error: err,
+        message: errMsg,
+      };
+    }
+  }
+
+  function broadcastHotUpdateSignal(bundle) {
+    const signal = {
+      type: 'HOT_UPDATE_AVAILABLE',
+      version: bundle.version,
+      updatedAt: bundle.updatedAt || Date.now(),
+      sourceTabId: TAB_ID,
+    };
+    if (hotUpdateChannel) {
+      try {
+        hotUpdateChannel.postMessage(signal);
+      } catch {}
+    }
+    try {
+      localStorage.setItem(CONFIG.hotUpdateSignalStorageKey, JSON.stringify(signal));
+    } catch {}
+  }
+
+  function disposeCurrentRuntime(reason = '热更新卸载') {
+    if (runtimeDisposed) return;
+    runtimeDisposed = true;
+
+    try {
+      persistTabState();
+    } catch {}
+
+    clearAllPendingClicks(reason);
+    cancelPendingAutopilot(reason);
+    clearAutoPresetMenuPollTimer();
+    clearStuckWatch(reason);
+
+    if (scanTimer !== null) {
+      window.clearTimeout(scanTimer);
+      scanTimer = null;
+    }
+
+    for (const id of managedIntervals) {
+      try {
+        window.clearInterval(id);
+      } catch {}
+    }
+    managedIntervals.clear();
+
+    for (const id of managedTimeouts) {
+      try {
+        window.clearTimeout(id);
+      } catch {}
+    }
+    managedTimeouts.clear();
+
+    for (const obs of activeObservers) {
+      try {
+        obs.disconnect();
+      } catch {}
+    }
+    activeObservers.clear();
+    activeRoots.clear();
+
+    for (const item of managedListeners) {
+      try {
+        item.target.removeEventListener(item.type, item.handler, item.options);
+      } catch {}
+    }
+    managedListeners.length = 0;
+
+    if (tabFocusChannel) {
+      try {
+        tabFocusChannel.close();
+      } catch {}
+      tabFocusChannel = null;
+    }
+    if (hotUpdateChannel) {
+      try {
+        hotUpdateChannel.close();
+      } catch {}
+      hotUpdateChannel = null;
+    }
+
+    if (typeof restoreHistoryMethods === 'function') {
+      try {
+        restoreHistoryMethods();
+      } catch {}
+      restoreHistoryMethods = null;
+    }
+    routeChangeListenersInstalled = false;
+
+    if (globalThis.__GEMINI_AUTO_ALLOW_VISIBILITY_BRIDGE__) {
+      globalThis.__GEMINI_AUTO_ALLOW_VISIBILITY_BRIDGE__.onVisibilityChange = null;
+    }
+
+    try {
+      panelContainer?.remove?.();
+      mobileBackdropEl?.remove?.();
+      tooltipEl?.remove?.();
+      const staleRootNodes = document.querySelectorAll?.(`[${UI_ATTR}="root"], [${UI_ATTR}="backdrop"], [${UI_ATTR}="tooltip"]`) || [];
+      for (const node of staleRootNodes) {
+        node.remove?.();
+      }
+    } catch {}
+
+    panelContainer = null;
+    mobileBackdropEl = null;
+    tooltipEl = null;
+
+    if (globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__?.instanceId === RUNTIME_INSTANCE_ID) {
+      globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__ = null;
+    }
+
+    log(`已卸载旧版运行时 v${SCRIPT_VERSION}（${reason}）`);
+  }
+
+  function applyHotUpdateBundle(bundle, triggerLabel = '热更新') {
+    if (!bundle || typeof bundle.code !== 'string' || typeof bundle.version !== 'string') {
+      return false;
+    }
+    if (runtimeDisposed || hotUpdateApplying) return false;
+    if (compareSemver(bundle.version, SCRIPT_VERSION) <= 0) return false;
+
+    const meta = readHotUpdateMeta();
+    if (meta.failedVersion && meta.failedVersion === bundle.version) {
+      log(`版本 v${bundle.version} 曾热更执行失败，已熔断跳过`);
+      return false;
+    }
+
+    const validation = validateRemoteUserscriptBundle(bundle.code, SCRIPT_VERSION);
+    if (!validation.ok) {
+      if (validation.reason === 'csp_blocked') {
+        hotUpdateStatus = 'csp_blocked';
+        hotUpdateStatusDetail = '页面 CSP 拦截原地执行，请通过油猴更新';
+        updateHotUpdateUI();
+      } else if (validation.reason === 'compile_error' && validation.version) {
+        writeHotUpdateMeta({ failedVersion: validation.version });
+        hotUpdateStatus = 'error';
+        hotUpdateStatusDetail = `v${validation.version} 编译失败已跳过`;
+        updateHotUpdateUI();
+      }
+      log(`热更新校验未通过 (${validation.reason}): ${validation.message || ''}`);
+      return false;
+    }
+
+    hotUpdateApplying = true;
+    const gmGet = typeof GM_getValue === 'function' ? GM_getValue : undefined;
+    const gmSet = typeof GM_setValue === 'function' ? GM_setValue : undefined;
+    const gmReg = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : undefined;
+    const gmXhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined;
+
+    globalThis.__GEMINI_AUTO_ALLOW_HOT_BOOT_META__ = {
+      fromVersion: SCRIPT_VERSION,
+      toVersion: validation.version,
+      trigger: triggerLabel,
+      updatedAt: Date.now(),
+    };
+
+    disposeCurrentRuntime(`${triggerLabel} -> v${validation.version}`);
+
+    try {
+      validation.runner(
+        gmGet,
+        gmSet,
+        gmReg,
+        gmXhr,
+        window,
+        document,
+        self,
+        top,
+        globalThis,
+        console
+      );
+      return true;
+    } catch (err) {
+      writeHotUpdateMeta({ failedVersion: validation.version });
+      console.error(`[Gemini Auto Allow] 热更新执行 v${validation.version} 失败:`, err);
+      return false;
+    }
+  }
+
+  function tryApplyCachedHotUpdate(triggerLabel = '缓存热更新') {
+    if (!IS_TOP || !hotUpdateEnabled || runtimeDisposed || hotUpdateApplying) return false;
+    const cached = readCachedHotUpdateBundle();
+    if (!cached) return false;
+    if (compareSemver(cached.version, SCRIPT_VERSION) <= 0) {
+      // 油猴本体已升级到不低于缓存版本时，清理陈旧热更缓存释放存储
+      clearCachedHotUpdateBundle();
+      return false;
+    }
+    return applyHotUpdateBundle(cached, triggerLabel);
+  }
+
+  function fetchRemoteUserscript(etag = '') {
+    const bustUrl = `${CONFIG.hotUpdateSourceUrl}${
+      CONFIG.hotUpdateSourceUrl.includes('?') ? '&' : '?'
+    }_t=${Date.now()}`;
+    const headers = { 'Cache-Control': 'no-cache' };
+    if (etag) headers['If-None-Match'] = etag;
+
+    if (typeof GM_xmlhttpRequest === 'function') {
+      return new Promise((resolve, reject) => {
+        try {
+          GM_xmlhttpRequest({
+            method: 'GET',
+            url: bustUrl,
+            headers,
+            timeout: CONFIG.hotUpdateRequestTimeoutMs,
+            onload: (res) => {
+              const rawHeaders = String(res.responseHeaders || '');
+              const etagMatch = rawHeaders.match(/^etag:\s*(.+)$/im);
+              resolve({
+                status: Number(res.status) || 0,
+                text: typeof res.responseText === 'string' ? res.responseText : '',
+                etag: etagMatch ? etagMatch[1].trim() : '',
+              });
+            },
+            onerror: () => reject(new Error('GM_xmlhttpRequest 网络请求失败')),
+            ontimeout: () => reject(new Error('GM_xmlhttpRequest 请求超时')),
+          });
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }
+
+    if (typeof fetch === 'function') {
+      return fetch(bustUrl, { cache: 'no-store', headers }).then(async (res) => ({
+        status: res.status,
+        text: res.status === 304 ? '' : await res.text(),
+        etag: res.headers?.get?.('etag') || '',
+      }));
+    }
+
+    return Promise.reject(new Error('当前环境不支持 GM_xmlhttpRequest 或 fetch'));
+  }
+
+  async function checkForHotUpdate({ manual = false, force = false } = {}) {
+    if (!IS_TOP || runtimeDisposed || hotUpdateChecking || hotUpdateApplying) {
+      return { updated: false, reason: 'busy_or_disposed' };
+    }
+    if (!manual && !hotUpdateEnabled) {
+      return { updated: false, reason: 'disabled' };
+    }
+
+    // 先检查本地共享缓存是否已有其他 Tab 拉取的新版，零流量直接升级
+    if (tryApplyCachedHotUpdate(manual ? '手动触发命中本地缓存' : '轮询命中本地缓存')) {
+      return { updated: true, reason: 'applied_from_cache' };
+    }
+
+    const now = Date.now();
+    const meta = readHotUpdateMeta();
+
+    // 自动检查模式：仅前台可见 Tab 且超过全局冷却间隔才发起唯一一次网络请求，节省多 Tab 流量
+    if (!manual && !force) {
+      if (getRealTabHidden()) {
+        return { updated: false, reason: 'background_tab' };
+      }
+      if (now - (Number(meta.lastCheckAt) || 0) < CONFIG.hotUpdateCheckIntervalMs) {
+        return { updated: false, reason: 'cooldown' };
+      }
+    }
+
+    hotUpdateChecking = true;
+    hotUpdateStatus = 'checking';
+    hotUpdateStatusDetail = '正在检查新版本...';
+    updateHotUpdateUI();
+
+    try {
+      // 抢先写入检查时间戳，阻止其他前台 Tab 在同一瞬间重复拉取
+      writeHotUpdateMeta({ lastCheckAt: Date.now() });
+
+      const resp = await fetchRemoteUserscript(manual ? '' : meta.etag || '');
+      if (runtimeDisposed) return { updated: false, reason: 'disposed' };
+
+      if (resp.status === 304) {
+        hotUpdateStatus = 'up_to_date';
+        hotUpdateStatusDetail = `已是最新 v${SCRIPT_VERSION}`;
+        return { updated: false, reason: 'not_modified', version: SCRIPT_VERSION };
+      }
+
+      if (resp.status < 200 || resp.status >= 300) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+
+      const remoteVersion = extractScriptVersionFromSource(resp.text);
+      if (!remoteVersion) {
+        throw new Error('远端文件缺少有效 @version');
+      }
+
+      writeHotUpdateMeta({
+        lastCheckAt: Date.now(),
+        etag: resp.etag || meta.etag || '',
+        latestVersion: remoteVersion,
+      });
+
+      if (compareSemver(remoteVersion, SCRIPT_VERSION) <= 0) {
+        hotUpdateStatus = 'up_to_date';
+        hotUpdateStatusDetail = `已是最新 v${SCRIPT_VERSION}`;
+        log(`热更新检查完成：当前已是最新版本 v${SCRIPT_VERSION}`);
+        return { updated: false, reason: 'up_to_date', version: remoteVersion };
+      }
+
+      const validation = validateRemoteUserscriptBundle(resp.text, SCRIPT_VERSION);
+      if (!validation.ok) {
+        if (validation.reason === 'csp_blocked') {
+          hotUpdateStatus = 'csp_blocked';
+          hotUpdateStatusDetail = '页面 CSP 禁止原地执行，请用油猴更新';
+        } else {
+          hotUpdateStatus = 'error';
+          hotUpdateStatusDetail = `远端 v${remoteVersion} 校验失败`;
+        }
+        return { updated: false, reason: validation.reason, version: remoteVersion };
+      }
+
+      const bundle = {
+        version: remoteVersion,
+        code: resp.text,
+        updatedAt: Date.now(),
+        etag: resp.etag || '',
+        sourceTabId: TAB_ID,
+      };
+      writeCachedHotUpdateBundle(bundle);
+      broadcastHotUpdateSignal(bundle);
+      log(`发现新版本 v${remoteVersion}，已写入共享缓存并通知其他 Tab 原地热更新`);
+
+      const applied = applyHotUpdateBundle(bundle, manual ? '手动检查热更新' : '定时检查热更新');
+      return { updated: applied, reason: applied ? 'updated' : 'apply_failed', version: remoteVersion };
+    } catch (err) {
+      hotUpdateStatus = 'error';
+      hotUpdateStatusDetail = `检查失败: ${String(err?.message || err || '未知错误')}`;
+      log('热更新检查异常:', err);
+      return { updated: false, reason: 'fetch_error', error: err };
+    } finally {
+      hotUpdateChecking = false;
+      if (!runtimeDisposed) {
+        updateHotUpdateUI();
+      }
+    }
+  }
+
+  function setHotUpdateEnabled(nextState) {
+    hotUpdateEnabled = Boolean(nextState);
+    saveHotUpdateEnabled(hotUpdateEnabled);
+    updateHotUpdateUI();
+    if (hotUpdateEnabled) {
+      void checkForHotUpdate({ manual: false });
+    }
+    log(hotUpdateEnabled ? '已开启内置跨 Tab 自动热更新' : '已关闭内置跨 Tab 自动热更新');
+  }
+
+  function startHotUpdateLoop() {
+    if (!IS_TOP) return;
+    if (typeof BroadcastChannel === 'function') {
+      try {
+        hotUpdateChannel = new BroadcastChannel(CONFIG.hotUpdateChannelName);
+        addManagedListener(hotUpdateChannel, 'message', (e) => {
+          if (runtimeDisposed) return;
+          const data = e.data;
+          if (data && data.type === 'HOT_UPDATE_AVAILABLE' && data.sourceTabId !== TAB_ID) {
+            void tryApplyCachedHotUpdate('跨 Tab BroadcastChannel 热更新');
+          }
+        });
+      } catch {}
+    }
+
+    // 切回前台时立即检查本地缓存与冷却窗口
+    tabActivatedListeners.add(() => {
+      if (runtimeDisposed || !hotUpdateEnabled) return;
+      if (!tryApplyCachedHotUpdate('切回前台补齐热更新')) {
+        void checkForHotUpdate({ manual: false });
+      }
+    });
+
+    // 首次延迟 4 秒触发轻量检查，避免阻塞页面首屏渲染
+    managedSetTimeout(() => {
+      if (hotUpdateEnabled) {
+        void checkForHotUpdate({ manual: false });
+      }
+    }, 4000);
+
+    managedSetInterval(() => {
+      if (hotUpdateEnabled) {
+        void checkForHotUpdate({ manual: false });
+      }
+    }, CONFIG.hotUpdatePollIntervalMs);
+  }
+
   // ================== 用量拉取与解析（支持多账号代刷） ==================
 
   function extractUsageInfoFromHtml(html) {
@@ -4933,6 +5599,7 @@
     activeRoots.add(root);
 
     const observer = new MutationObserver((mutations) => {
+      if (runtimeDisposed) return;
       for (const m of mutations) {
         if (m.type === 'childList' && m.addedNodes.length > 0) {
           for (const added of m.addedNodes) {
@@ -4942,9 +5609,10 @@
           }
         }
       }
-      if (enabled) scheduleScan();
+      if (enabled || (autoPresetEnabled && isNewChatPage())) scheduleScan();
     });
 
+    activeObservers.add(observer);
     observer.observe(root, {
       childList: true,
       subtree: true,
@@ -5708,6 +6376,52 @@
     autoPresetMetaEl.style.color = '#a1a1aa';
     setQuietSwitchVisual(autoPresetSwitchEl, true, '#06b6d4');
     autoPresetBtn.title = '已开启：等待页面加载完成后自动切换任务模式与 Neon 模型（点击关闭）';
+  }
+
+
+  function updateHotUpdateUI() {
+    const bootMeta = globalThis.__GEMINI_AUTO_ALLOW_HOT_BOOT_META__;
+    const isHotBooted = Boolean(bootMeta && bootMeta.toVersion === SCRIPT_VERSION);
+
+    if (versionBadgeBtnEl) {
+      versionBadgeBtnEl.textContent = isHotBooted ? `v${SCRIPT_VERSION} ⚡` : `v${SCRIPT_VERSION}`;
+      versionBadgeBtnEl.title = isHotBooted
+        ? `当前由热更新运行（${bootMeta.fromVersion} -> ${bootMeta.toVersion}），点击立即检查跨 Tab 热更新`
+        : `当前版本 v${SCRIPT_VERSION}，点击立即检查并跨 Tab 无刷新热更新`;
+    }
+
+    if (!hotUpdateBtn || !hotUpdateMetaEl || !hotUpdateSwitchEl) return;
+
+    if (!hotUpdateEnabled) {
+      hotUpdateMetaEl.textContent = `已关闭 · v${SCRIPT_VERSION}`;
+      hotUpdateMetaEl.style.color = '#71717a';
+      setQuietSwitchVisual(hotUpdateSwitchEl, false);
+      hotUpdateBtn.title = '点击开启内置跨 Tab 无刷新自动热更新（全局保存）';
+      return;
+    }
+
+    setQuietSwitchVisual(hotUpdateSwitchEl, true, '#8b5cf6');
+    if (hotUpdateStatus === 'checking') {
+      hotUpdateMetaEl.textContent = '检查中...';
+      hotUpdateMetaEl.style.color = '#c4b5fd';
+      hotUpdateBtn.title = '正在拉取最新脚本并同步到全部标签页...';
+    } else if (hotUpdateStatus === 'csp_blocked') {
+      hotUpdateMetaEl.textContent = 'CSP 受限';
+      hotUpdateMetaEl.style.color = '#fbbf24';
+      hotUpdateBtn.title = hotUpdateStatusDetail || '页面 CSP 拦截原地执行，请通过油猴更新';
+    } else if (hotUpdateStatus === 'error') {
+      hotUpdateMetaEl.textContent = `重试中 · v${SCRIPT_VERSION}`;
+      hotUpdateMetaEl.style.color = '#fca5a5';
+      hotUpdateBtn.title = hotUpdateStatusDetail || '热更新检查失败，稍后自动重试';
+    } else if (isHotBooted) {
+      hotUpdateMetaEl.textContent = `已热更 v${SCRIPT_VERSION}`;
+      hotUpdateMetaEl.style.color = '#4ade80';
+      hotUpdateBtn.title = '已开启：一个标签页更新后，其他全部标签页免刷新自动原地热更';
+    } else {
+      hotUpdateMetaEl.textContent = `v${SCRIPT_VERSION}`;
+      hotUpdateMetaEl.style.color = '#a1a1aa';
+      hotUpdateBtn.title = '已开启：单标签页定时拉取并跨 Tab 免刷新同步热更新（点击顶部版本号可立即检查）';
+    }
   }
 
   function updateToggleUI() {
@@ -6773,6 +7487,34 @@
     brandWrap.appendChild(gripEl);
     brandWrap.appendChild(dragTitle);
 
+    const versionBadgeBtn = document.createElement('button');
+    versionBadgeBtn.type = 'button';
+    versionBadgeBtn.setAttribute(UI_ATTR, 'version-badge-btn');
+    versionBadgeBtn.textContent = `v${SCRIPT_VERSION}`;
+    Object.assign(versionBadgeBtn.style, {
+      height: '18px',
+      padding: '0 5px',
+      borderRadius: '4px',
+      border: '1px solid rgba(255, 255, 255, 0.1)',
+      background: 'rgba(255, 255, 255, 0.04)',
+      color: '#a1a1aa',
+      fontSize: '10px',
+      fontWeight: '500',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      cursor: 'pointer',
+      pointerEvents: 'auto',
+      flexShrink: '0',
+      lineHeight: '16px',
+      transition: 'background 0.14s ease, color 0.14s ease',
+      WebkitTapHighlightColor: 'transparent',
+    });
+    bindGhostButtonHover(versionBadgeBtn, 'rgba(139, 92, 246, 0.22)');
+    versionBadgeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void checkForHotUpdate({ manual: true });
+    });
+    brandWrap.appendChild(versionBadgeBtn);
+
     const ghostBtnBase = {
       height: '24px',
       padding: '0 7px',
@@ -6942,9 +7684,20 @@
       setAutoPresetEnabled(!autoPresetEnabled);
     });
 
+    const hotUpdateRow = buildSwitchRow(
+      'hot-update',
+      '自动热更新',
+      '单标签页拉取新版本后，其他全部标签页免刷新自动原地热更新（全局持久化）'
+    );
+    hotUpdateRow.rowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setHotUpdateEnabled(!hotUpdateEnabled);
+    });
+
     switchCard.appendChild(autoRow.rowBtn);
     switchCard.appendChild(apRow.rowBtn);
     switchCard.appendChild(presetRow.rowBtn);
+    switchCard.appendChild(hotUpdateRow.rowBtn);
 
     // 账号分区栏（左：纯文本计数；右：单按钮循环切换排序）
     const sectionBar = document.createElement('div');
@@ -7136,6 +7889,10 @@
     autoPresetBtn = presetRow.rowBtn;
     autoPresetMetaEl = presetRow.metaEl;
     autoPresetSwitchEl = presetRow.swEl;
+    hotUpdateBtn = hotUpdateRow.rowBtn;
+    hotUpdateMetaEl = hotUpdateRow.metaEl;
+    hotUpdateSwitchEl = hotUpdateRow.swEl;
+    versionBadgeBtnEl = versionBadgeBtn;
     accountsHeaderEl = accSectionHeader;
     sortCycleBtnEl = sortCycleBtn;
     accountsListEl = accList;
@@ -7168,9 +7925,9 @@
     const handleViewportChange = () => {
       applyUIPosition(uiLayoutState.collapsed);
     };
-    window.addEventListener('resize', handleViewportChange);
+    addManagedListener(window, 'resize', handleViewportChange);
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', handleViewportChange);
+      addManagedListener(window.visualViewport, 'resize', handleViewportChange);
     }
 
     updateSortBarUI();
@@ -7178,45 +7935,65 @@
     updateToggleUI();
     updateAutopilotUI();
     updateAutoPresetUI();
+    updateHotUpdateUI();
     window.requestAnimationFrame(() => applyUIPosition(uiLayoutState.collapsed));
   }
 
   function registerShortcutsAndMenu() {
     if (IS_TOP && typeof GM_registerMenuCommand === 'function') {
-      GM_registerMenuCommand('新建当前账号对话 (+)', () => openNewChatForAccount());
-      GM_registerMenuCommand('展开 / 折叠悬浮面板', () => setCollapsed(!uiLayoutState.collapsed));
-      GM_registerMenuCommand('切换当前 Tab Auto Allow 开关', () => setEnabled(!enabled));
-      GM_registerMenuCommand('切换当前 Tab Autopilot 自动续跑', () =>
-        setAutopilotEnabled(!autopilotEnabled)
-      );
-      GM_registerMenuCommand('切换新对话自动 Neon/任务模式', () =>
-        setAutoPresetEnabled(!autoPresetEnabled)
-      );
-      GM_registerMenuCommand('重置当前 Tab Autopilot 续跑计数/熔断', () =>
-        resetAutopilotState('菜单手动重置')
-      );
-      GM_registerMenuCommand('手动刷新所有已打开账号额度', () => refreshUsage(true, true));
-      GM_registerMenuCommand('清空列表中的其他账号记录', () => clearOtherAccountsFromRegistry());
-      GM_registerMenuCommand('打开当前账号用量页面 (Usage)', () => {
-        window.open(getUsageUrl(), '_blank', 'noopener,noreferrer');
-      });
-      GM_registerMenuCommand('重置悬浮栏位置', () => {
-        try {
-          localStorage.removeItem(CONFIG.uiPosStorageKey);
-        } catch {}
-        uiLayoutState = {
-          top: 58,
-          left: null,
-          side: 'right',
-          collapsed: false,
-          width: CONFIG.panelDefaultWidthPx,
+      const handlers = {
+        newChat: () => openNewChatForAccount(),
+        toggleCollapse: () => setCollapsed(!uiLayoutState.collapsed),
+        toggleAutoAllow: () => setEnabled(!enabled),
+        toggleAutopilot: () => setAutopilotEnabled(!autopilotEnabled),
+        toggleAutoPreset: () => setAutoPresetEnabled(!autoPresetEnabled),
+        checkHotUpdate: () => void checkForHotUpdate({ manual: true }),
+        toggleHotUpdate: () => setHotUpdateEnabled(!hotUpdateEnabled),
+        resetAutopilot: () => resetAutopilotState('菜单手动重置'),
+        refreshUsage: () => refreshUsage(true, true),
+        clearOtherAccounts: () => clearOtherAccountsFromRegistry(),
+        openUsage: () => window.open(getUsageUrl(), '_blank', 'noopener,noreferrer'),
+        resetUiPos: () => {
+          try {
+            localStorage.removeItem(CONFIG.uiPosStorageKey);
+          } catch {}
+          uiLayoutState = {
+            top: 58,
+            left: null,
+            side: 'right',
+            collapsed: false,
+            width: CONFIG.panelDefaultWidthPx,
+          };
+          setCollapsed(false, true);
+          applyUIPosition(true);
+        },
+      };
+
+      const alreadyRegistered = Boolean(globalThis.__GEMINI_AUTO_ALLOW_MENU_REGISTERED__);
+      globalThis.__GEMINI_AUTO_ALLOW_MENU_HANDLERS__ = handlers;
+      if (!alreadyRegistered) {
+        globalThis.__GEMINI_AUTO_ALLOW_MENU_REGISTERED__ = true;
+        const bindMenu = (label, key) => {
+          GM_registerMenuCommand(label, () => {
+            globalThis.__GEMINI_AUTO_ALLOW_MENU_HANDLERS__?.[key]?.();
+          });
         };
-        setCollapsed(false, true);
-        applyUIPosition(true);
-      });
+        bindMenu('新建当前账号对话 (+)', 'newChat');
+        bindMenu('展开 / 折叠悬浮面板', 'toggleCollapse');
+        bindMenu('切换当前 Tab Auto Allow 开关', 'toggleAutoAllow');
+        bindMenu('切换当前 Tab Autopilot 自动续跑', 'toggleAutopilot');
+        bindMenu('切换新对话自动 Neon/任务模式', 'toggleAutoPreset');
+        bindMenu('立即检查并跨 Tab 热更新', 'checkHotUpdate');
+        bindMenu('切换内置自动热更新', 'toggleHotUpdate');
+        bindMenu('重置当前 Tab Autopilot 续跑计数/熔断', 'resetAutopilot');
+        bindMenu('手动刷新所有已打开账号额度', 'refreshUsage');
+        bindMenu('清空列表中的其他账号记录', 'clearOtherAccounts');
+        bindMenu('打开当前账号用量页面 (Usage)', 'openUsage');
+        bindMenu('重置悬浮栏位置', 'resetUiPos');
+      }
     }
 
-    window.addEventListener('keydown', (e) => {
+    addManagedListener(window, 'keydown', (e) => {
       if (e.altKey && e.shiftKey && e.code === 'KeyA') {
         e.preventDefault();
         setEnabled(!enabled);
@@ -7352,25 +8129,30 @@
     routeChangeListenersInstalled = true;
     try {
       const hist = window.history;
-      if (hist && typeof hist.pushState === 'function') {
-        const origPushState = hist.pushState;
+      const origPushState = hist && typeof hist.pushState === 'function' ? hist.pushState : null;
+      const origReplaceState =
+        hist && typeof hist.replaceState === 'function' ? hist.replaceState : null;
+      if (origPushState) {
         hist.pushState = function (...args) {
           const ret = origPushState.apply(this, args);
-          handleRouteChange('pushState');
+          if (!runtimeDisposed) handleRouteChange('pushState');
           return ret;
         };
       }
-      if (hist && typeof hist.replaceState === 'function') {
-        const origReplaceState = hist.replaceState;
+      if (origReplaceState) {
         hist.replaceState = function (...args) {
           const ret = origReplaceState.apply(this, args);
-          handleRouteChange('replaceState');
+          if (!runtimeDisposed) handleRouteChange('replaceState');
           return ret;
         };
       }
+      restoreHistoryMethods = () => {
+        if (origPushState) hist.pushState = origPushState;
+        if (origReplaceState) hist.replaceState = origReplaceState;
+      };
     } catch {}
-    window.addEventListener('popstate', () => handleRouteChange('popstate'));
-    window.addEventListener('hashchange', () => handleRouteChange('hashchange'));
+    addManagedListener(window, 'popstate', () => handleRouteChange('popstate'));
+    addManagedListener(window, 'hashchange', () => handleRouteChange('hashchange'));
   }
 
   function startAutoRefreshLoop() {
@@ -7382,7 +8164,7 @@
     let wasChatPage = isChatPage();
     nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
 
-    window.setInterval(() => {
+    managedSetInterval(() => {
       handleRouteChange('poll');
       tickRafVisibilityProbe();
       syncCurrentTabStatusIfChanged();
@@ -7477,23 +8259,43 @@
     upsertCurrentTabHeartbeat(false);
     void reconcileLiveTabsWithLocks(true);
 
-    window.addEventListener('pagehide', handlePageClosing);
-    window.addEventListener('pageshow', handlePageShow);
-    window.addEventListener('beforeunload', handlePageClosing);
-    document.addEventListener('freeze', () => upsertCurrentTabFrozen());
-    document.addEventListener('resume', () => upsertCurrentTabHeartbeat(false));
+    addManagedListener(window, 'pagehide', handlePageClosing);
+    addManagedListener(window, 'pageshow', handlePageShow);
+    addManagedListener(window, 'beforeunload', handlePageClosing);
+    addManagedListener(document, 'freeze', () => upsertCurrentTabFrozen());
+    addManagedListener(document, 'resume', () => upsertCurrentTabHeartbeat(false));
 
-    window.setInterval(() => {
+    managedSetInterval(() => {
       upsertCurrentTabHeartbeat(false);
     }, CONFIG.accountHeartbeatIntervalMs);
 
     refreshUsage(false, true);
-    window.setInterval(() => {
+    managedSetInterval(() => {
       refreshUsage(false, true);
     }, CONFIG.usageRefreshIntervalMs);
   }
 
   function init() {
+    // 若本地缓存已存在更新版本且开启了自动热更新，直接原地引导启动新版
+    if (IS_TOP && hotUpdateEnabled && tryApplyCachedHotUpdate('启动命中本地缓存热更新')) {
+      return;
+    }
+
+    // 防御：若页面上存在旧版残留实例，先执行卸载再接管
+    if (
+      globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__ &&
+      globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__.instanceId !== RUNTIME_INSTANCE_ID
+    ) {
+      try {
+        globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__.dispose('被新实例接管');
+      } catch {}
+    }
+    globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__ = {
+      instanceId: RUNTIME_INSTANCE_ID,
+      version: SCRIPT_VERSION,
+      dispose: disposeCurrentRuntime,
+    };
+
     hydrateUsageStateFromRegistry();
     installRouteChangeListeners();
     const rootNode = document.body || document.documentElement;
@@ -7511,14 +8313,15 @@
     }
     startAutoRefreshLoop();
     startUsageAndRegistryLoop();
+    startHotUpdateLoop();
 
     scheduleScan();
-    window.setInterval(() => {
+    managedSetInterval(() => {
       if (enabled || (autoPresetEnabled && isNewChatPage())) scanAndClick();
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.25.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v${SCRIPT_VERSION}（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
@@ -7565,6 +8368,21 @@
       findNeonOptionInMenu,
       setAutoPresetEnabled,
       resetAutoPresetRouteState,
+      SCRIPT_VERSION,
+      extractScriptVersionFromSource,
+      compareSemver,
+      validateRemoteUserscriptBundle,
+      readCachedHotUpdateBundle,
+      writeCachedHotUpdateBundle,
+      clearCachedHotUpdateBundle,
+      readHotUpdateMeta,
+      applyHotUpdateBundle,
+      tryApplyCachedHotUpdate,
+      checkForHotUpdate,
+      setHotUpdateEnabled,
+      disposeCurrentRuntime,
+      startHotUpdateLoop,
+      isRuntimeDisposed: () => runtimeDisposed,
       getUsageState: () => ({ ...usageState }),
       getRuntimeState: () => ({
         enabled,
@@ -7582,6 +8400,9 @@
         autoPresetTaskDone: autoPresetRouteState.taskDone,
         autoPresetModelDone: autoPresetRouteState.modelDone,
         autoPresetMenuOpenInFlight: autoPresetRouteState.menuOpenInFlight,
+        hotUpdateEnabled,
+        hotUpdateStatus,
+        runtimeDisposed,
       }),
       setRuntimeStateForTest: (patch = {}) => {
         if (typeof patch.enabled === 'boolean') enabled = patch.enabled;
