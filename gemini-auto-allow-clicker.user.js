@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.27.3
+// @version      2.27.4
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.27.3';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.27.4';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -852,6 +852,7 @@
 
   let pendingAutopilotTimer = null;
   let pendingAutopilotKey = '';
+  let manuallyResetDoneSentinelKey = '';
   let autopilotSendInFlight = false;
   let autopilotSendRetryCooldownUntil = 0;
   let stuckComposerTextValue = '';
@@ -2791,7 +2792,7 @@
     // 兼容新版中文方头括号、英文仓方头括号与旧版大写英文哨兵
     continue: /^(?:【(?:自动续跑|auto-resume)(?:\s*[：:]\s*(.+?))?】|AUTOPILOT_CONTINUE(?:\s*:\s*(.+))?)$/i,
     humanOrBlocked: /^AUTOPILOT_(?:BLOCKED_HUMAN|BLOCKED(?:_[A-Z0-9_]+)?|HUMAN(?:_[A-Z0-9_]+)?)(?:\s*:\s*(.+))?$/i,
-    done: /^(?:【(?:自动托管完成|auto-finished)】|AUTOPILOT_DONE)$/i,
+    done: /^(?:【\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*】|\[\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*\]|AUTOPILOT_DONE(?:\s*[:：]\s*.+)?)$/i,
   };
 
   const UNFINISHED_HANDOFF_PATTERNS = [
@@ -2842,25 +2843,119 @@
     return count;
   }
 
+  const THOUGHT_CONTAINER_SELECTOR =
+    'model-thoughts, .model-thoughts, [data-test-id*="thought" i], .thoughts-container';
+
+  function isThoughtElement(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(el.closest(THOUGHT_CONTAINER_SELECTOR));
+  }
+
+  function isElementVisibleForResponse(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.hidden) return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const style = window.getComputedStyle(el);
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  }
+
+  function extractReadableNodeText(el) {
+    if (!el) return '';
+    // 优先读取渲染后的 innerText，仅在测试 mock 环境或可见节点缺少 innerText 时回退 textContent
+    if (typeof el.innerText === 'string') {
+      const trimmedInner = el.innerText.trim();
+      if (trimmedInner) return trimmedInner;
+    }
+    return String(el.textContent || '').trim();
+  }
+
+  function collectLeafContentTexts(container, selector) {
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    const matched = [];
+    const nodes = container.querySelectorAll(selector);
+    for (const el of nodes) {
+      if (!isElementVisibleForResponse(el)) continue;
+      if (el.closest?.(`[${UI_ATTR}]`)) continue;
+      if (el.closest?.('user-query, [data-message-author-role="user"]')) continue;
+      if (isThoughtElement(el)) continue;
+      matched.push(el);
+    }
+    // 过滤被外层同选择器节点包裹的嵌套子节点，避免重复拼接同一段文本
+    const topNodes = matched.filter(
+      (node) => !matched.some((other) => other !== node && typeof other.contains === 'function' && other.contains(node))
+    );
+    const items = [];
+    for (const el of topNodes) {
+      const text = extractReadableNodeText(el);
+      if (text) items.push({ el, text });
+    }
+    return items;
+  }
+
   function findLatestModelResponse() {
-    // 优先匹配内容主体容器，避免 model-response 外壳尾部操作按钮/免责声明污染末行文本
+    // 第一优先：先定位最新可见的模型回复外壳，再在其内部聚合正文内容（避免思考过程、隐藏节点或多块分段污染）
+    const turnSelectors = ['model-response', '[data-message-author-role="model"]'];
+    for (const turnSel of turnSelectors) {
+      const turns = [];
+      for (const root of activeRoots) {
+        if (!root || typeof root.querySelectorAll !== 'function') continue;
+        const nodes = root.querySelectorAll(turnSel);
+        for (const el of nodes) {
+          if (!isElementVisibleForResponse(el)) continue;
+          if (el.closest?.(`[${UI_ATTR}]`)) continue;
+          if (el.closest?.('user-query, [data-message-author-role="user"]')) continue;
+          if (isThoughtElement(el)) continue;
+          turns.push(el);
+        }
+      }
+      if (turns.length === 0) continue;
+
+      const contentSelectors = ['message-content .markdown', 'message-content', '.model-response-text'];
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const turnEl = turns[i];
+        for (const contentSel of contentSelectors) {
+          const blocks = collectLeafContentTexts(turnEl, contentSel);
+          if (blocks.length > 0) {
+            const combinedText = blocks.map((b) => b.text).join('\n').trim();
+            if (combinedText) {
+              return { count: turns.length, el: blocks[blocks.length - 1].el, text: combinedText };
+            }
+          }
+        }
+        const fallbackText = extractReadableNodeText(turnEl);
+        if (fallbackText) {
+          return { count: turns.length, el: turnEl, text: fallbackText };
+        }
+      }
+    }
+
+    // 兜底：无外层 model-response 容器时按内容容器顺序查找，同样排除思考过程与隐藏元素
     const selectors = [
       'message-content .markdown',
       'message-content',
       '.model-response-text',
-      '[data-message-author-role="model"]',
-      'model-response',
     ];
 
     for (const sel of selectors) {
       const found = [];
       for (const root of activeRoots) {
+        if (!root || typeof root.querySelectorAll !== 'function') continue;
         const nodes = root.querySelectorAll(sel);
         for (const el of nodes) {
-          if (!el.isConnected) continue;
-          if (el.closest(`[${UI_ATTR}]`)) continue;
-          if (el.closest('user-query, [data-message-author-role="user"]')) continue;
-          const text = (el.innerText || el.textContent || '').trim();
+          if (!isElementVisibleForResponse(el)) continue;
+          if (el.closest?.(`[${UI_ATTR}]`)) continue;
+          if (el.closest?.('user-query, [data-message-author-role="user"]')) continue;
+          if (isThoughtElement(el)) continue;
+          const text = extractReadableNodeText(el);
           if (text) found.push({ el, text });
         }
       }
@@ -2904,8 +2999,8 @@
       .filter(Boolean);
     if (lines.length === 0) return null;
 
-    // 从底部向上扫描最近 8 行，容忍尾部按钮/杂项文本、反引号或加粗包裹
-    const scanStart = Math.max(0, lines.length - 8);
+    // 从底部向上扫描最近 10 行，容忍尾部按钮/杂项文本、反引号或加粗包裹
+    const scanStart = Math.max(0, lines.length - 10);
     for (let i = lines.length - 1; i >= scanStart; i--) {
       const cleaned = cleanSentinelCandidateLine(lines[i]);
       if (!cleaned) continue;
@@ -3411,8 +3506,18 @@
     }
   }
 
+  function buildSentinelKey(latest, sentinel) {
+    return `${latest.count}|${sentinel.type}|${sentinel.rawLine}|${latest.text.length}`;
+  }
+
   function resetAutopilotState(reason = '手动重置') {
     cancelPendingAutopilot(reason);
+    const latest = findLatestModelResponse();
+    const currentSentinel = latest ? parseLastLineSentinel(latest.text, false) : null;
+    manuallyResetDoneSentinelKey =
+      currentSentinel && currentSentinel.type === 'done'
+        ? buildSentinelKey(latest, currentSentinel)
+        : '';
     autopilotCount = 0;
     autopilotLastFp = '';
     autopilotSameFpCount = 0;
@@ -3473,6 +3578,7 @@
     if (msgSig !== lastObservedModelMsgSig) {
       lastObservedModelMsgSig = msgSig;
       lastObservedModelMsgChangedAt = now;
+      manuallyResetDoneSentinelKey = '';
       return;
     }
 
@@ -3483,26 +3589,37 @@
     const sentinel = parseLastLineSentinel(latest.text, isAutopilotConversation());
     if (!sentinel) return;
 
-    const sentinelKey = `${latest.count}|${sentinel.type}|${sentinel.rawLine}|${latest.text.length}`;
-    if (handledSentinelKeySet.has(sentinelKey) || pendingAutopilotKey === sentinelKey) {
-      return;
-    }
+    const sentinelKey = buildSentinelKey(latest, sentinel);
 
     if (sentinel.type === 'done') {
+      // done 状态判定具备幂等性：只要当前未处于 done 且非针对本条回复的手动重置，就不应被历史 handledSentinelKeySet 拦死
+      if (autopilotStatus === 'done') {
+        return;
+      }
+      if (manuallyResetDoneSentinelKey && manuallyResetDoneSentinelKey === sentinelKey) {
+        return;
+      }
       cancelPendingAutopilot('检测到 AUTOPILOT_DONE');
       clearAllPendingClicks('检测到 AUTOPILOT_DONE');
       clearStuckWatch('检测到 AUTOPILOT_DONE');
       rememberHandledSentinelKey(sentinelKey);
+      manuallyResetDoneSentinelKey = '';
       autopilotStatus = 'done';
       autopilotReason = '任务全部完成（已自动停止刷新）';
       autopilotCount = 0;
       autopilotLastFp = '';
       autopilotSameFpCount = 0;
       persistTabState();
+      syncCurrentTabStatusIfChanged();
       updateToggleUI();
       updateAutopilotUI();
       updateCollapsedPillUI();
+      updateUsageUI(true);
       log('检测到 AUTOPILOT_DONE，任务已全部完成，自动停止定时刷新与续跑');
+      return;
+    }
+
+    if (handledSentinelKeySet.has(sentinelKey) || pendingAutopilotKey === sentinelKey) {
       return;
     }
 
@@ -7859,6 +7976,7 @@
     autopilotSameFpCount = 0;
     autopilotStatus = 'idle';
     autopilotReason = '';
+    manuallyResetDoneSentinelKey = '';
     autopilotSendRetryCooldownUntil = 0;
     stuckComposerTextValue = '';
     stuckComposerTextFirstSeenAt = 0;
@@ -8148,6 +8266,10 @@
       getCleanTabTitle,
       observeRoot,
       scanAndClick,
+      scanAutopilotSentinel,
+      findLatestModelResponse,
+      parseLastLineSentinel,
+      resetAutopilotState,
       findBreakReminderDialog,
       ensureAutoPresetOnNewChat,
       findTaskModeToggleTarget,
