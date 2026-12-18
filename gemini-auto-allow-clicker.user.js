@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.27.2
+// @version      2.27.3
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.27.2';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.27.3';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -563,6 +563,15 @@
     autoPresetMenuMaxAttempts: 12, // 等待模型下拉菜单选项的最大轮询次数
     autoPresetActionCooldownMs: 600, // 自动切换动作之间的最小冷却间隔
     autoPresetMaxAttemptsPerRoute: 4, // 单次路由会话中每项预设的最大尝试次数
+
+    // ===== 跨 Tab 版本同步（单页刷新新版后，其余旧版标签页安全错峰自动刷新） =====
+    versionSyncStorageKey: '__GEMINI_AUTO_ALLOW_LATEST_VERSION_V1__',
+    versionSyncReloadLockName: '__gemini_auto_allow_version_sync_reload_lock_v1__',
+    versionSyncReloadRecordKey: '__GEMINI_AUTO_ALLOW_VERSION_SYNC_RELOAD_TS_V1__',
+    versionSyncSessionGuardKey: '__GEMINI_AUTO_ALLOW_VERSION_SYNC_RELOADED__',
+    versionSyncReloadCooldownMs: 3500, // 错峰间隔：任意两页自动升级刷新至少相隔 3.5 秒，避免撞 /sorry
+    versionSyncReloadJitterMaxMs: 1500, // 额外随机抖动 0~1.5 秒
+    versionSyncBusyRetryMs: 3000, // 页面正忙（生成中/有草稿/待允许）时每 3 秒复检
 
     // ===== 内置跨 Tab 无刷新原地热更新 =====
   };
@@ -2423,6 +2432,273 @@
     log(`已向目标 Tab (${targetTabId}) 发送一键聚焦跳转请求`);
   }
 
+  // ================== 跨 Tab 版本同步（单页刷新新版，其余旧页安全错峰自动更新） ==================
+
+  let pendingVersionSyncTarget = '';
+  let versionSyncTimer = null;
+  let versionSyncAttemptInFlight = false;
+
+  function parseSemverParts(ver) {
+    if (typeof ver !== 'string') return null;
+    const cleaned = ver.trim().replace(/^v/i, '');
+    if (!/^\d+(?:\.\d+)*$/.test(cleaned)) return null;
+    return cleaned.split('.').map((part) => Number.parseInt(part, 10));
+  }
+
+  function compareSemver(a, b) {
+    const pa = parseSemverParts(a);
+    const pb = parseSemverParts(b);
+    if (!pa || !pb) return 0;
+    const maxLen = Math.max(pa.length, pb.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va > vb) return 1;
+      if (va < vb) return -1;
+    }
+    return 0;
+  }
+
+  function readLatestVersionRecord() {
+    let best = null;
+    try {
+      const raw = localStorage.getItem(CONFIG.versionSyncStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.version === 'string') {
+          best = parsed;
+        }
+      }
+    } catch {}
+    try {
+      if (typeof GM_getValue === 'function') {
+        const gmRaw = GM_getValue(CONFIG.versionSyncStorageKey, null);
+        const parsed = typeof gmRaw === 'string' ? JSON.parse(gmRaw) : gmRaw;
+        if (parsed && typeof parsed.version === 'string') {
+          if (!best || compareSemver(parsed.version, best.version) > 0) {
+            best = parsed;
+          }
+        }
+      }
+    } catch {}
+    return best;
+  }
+
+  function writeLatestVersionRecord(version) {
+    const payload = {
+      type: 'SCRIPT_VERSION_ANNOUNCE',
+      version,
+      tabId: TAB_ID,
+      ts: Date.now(),
+    };
+    try {
+      localStorage.setItem(CONFIG.versionSyncStorageKey, JSON.stringify(payload));
+    } catch {}
+    try {
+      if (typeof GM_setValue === 'function') {
+        GM_setValue(CONFIG.versionSyncStorageKey, JSON.stringify(payload));
+      }
+    } catch {}
+    if (tabFocusChannel) {
+      try {
+        tabFocusChannel.postMessage(payload);
+      } catch {}
+    }
+    return payload;
+  }
+
+  function getVersionSyncSessionGuard() {
+    try {
+      return sessionStorage.getItem(CONFIG.versionSyncSessionGuardKey) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function setVersionSyncSessionGuard(version) {
+    try {
+      sessionStorage.setItem(CONFIG.versionSyncSessionGuardKey, String(version || ''));
+    } catch {}
+  }
+
+  function readVersionSyncLastReloadTs() {
+    try {
+      const raw = localStorage.getItem(CONFIG.versionSyncReloadRecordKey);
+      const ts = Number(raw);
+      return Number.isFinite(ts) && ts > 0 ? ts : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function writeVersionSyncLastReloadTs(ts) {
+    try {
+      localStorage.setItem(CONFIG.versionSyncReloadRecordKey, String(ts));
+    } catch {}
+  }
+
+  function hasUnsentComposerDraft() {
+    try {
+      const inputEl =
+        findGeminiComposerInput() ||
+        document.querySelector(
+          'rich-textarea .ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]'
+        );
+      if (!inputEl) return false;
+      const text = String(inputEl.innerText || inputEl.textContent || '')
+        .replace(/\u200B/g, '')
+        .trim();
+      return text.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function isTabSafeForVersionReload() {
+    if (isGeminiGenerating()) {
+      return { safe: false, reason: '模型正在输出回复' };
+    }
+    if (pendingClicks.size > 0 || pendingDialogClicks.size > 0) {
+      return { safe: false, reason: '存在待执行的自动点击动作' };
+    }
+    if (pendingAutopilotTimer !== null || autopilotStatus === 'pending') {
+      return { safe: false, reason: 'Autopilot 正在执行续跑发送' };
+    }
+    if (hasUnsentComposerDraft()) {
+      return { safe: false, reason: '输入框存在未发送草稿' };
+    }
+    return { safe: true, reason: '' };
+  }
+
+  function scheduleVersionSyncReload(targetVersion, delayMs) {
+    if (!IS_TOP || runtimeDisposed || !targetVersion) return;
+    if (compareSemver(targetVersion, SCRIPT_VERSION) <= 0) return;
+    if (!pendingVersionSyncTarget || compareSemver(targetVersion, pendingVersionSyncTarget) > 0) {
+      pendingVersionSyncTarget = targetVersion;
+    }
+    if (versionSyncTimer !== null) {
+      window.clearTimeout(versionSyncTimer);
+      managedTimeouts.delete(versionSyncTimer);
+      versionSyncTimer = null;
+    }
+    const waitMs = Math.max(0, Math.round(delayMs));
+    versionSyncTimer = managedSetTimeout(() => {
+      versionSyncTimer = null;
+      void attemptVersionSyncReload();
+    }, waitMs);
+  }
+
+  async function attemptVersionSyncReload() {
+    if (!IS_TOP || runtimeDisposed || versionSyncAttemptInFlight) return false;
+    const targetVersion = pendingVersionSyncTarget;
+    if (!targetVersion || compareSemver(targetVersion, SCRIPT_VERSION) <= 0) {
+      pendingVersionSyncTarget = '';
+      return false;
+    }
+
+    const guardedVersion = getVersionSyncSessionGuard();
+    if (guardedVersion && compareSemver(guardedVersion, targetVersion) >= 0) {
+      log(
+        `跨 Tab 版本同步已跳过：本会话已针对 v${guardedVersion} 执行过一次自动刷新（防死循环保护）`
+      );
+      pendingVersionSyncTarget = '';
+      return false;
+    }
+
+    const safety = isTabSafeForVersionReload();
+    if (!safety.safe) {
+      log(
+        `检测到新版 v${targetVersion}，但当前页暂不适合刷新（${safety.reason}），${Math.round(
+          CONFIG.versionSyncBusyRetryMs / 1000
+        )}s 后复检`
+      );
+      scheduleVersionSyncReload(targetVersion, CONFIG.versionSyncBusyRetryMs);
+      return false;
+    }
+
+    versionSyncAttemptInFlight = true;
+    const runCriticalSection = () => {
+      const now = Date.now();
+      const lastTs = readVersionSyncLastReloadTs();
+      const elapsed = now - lastTs;
+      if (lastTs > 0 && elapsed >= 0 && elapsed < CONFIG.versionSyncReloadCooldownMs) {
+        const remain =
+          CONFIG.versionSyncReloadCooldownMs -
+          elapsed +
+          getRandomInt(0, CONFIG.versionSyncReloadJitterMaxMs);
+        log(
+          `跨 Tab 版本同步错峰排队：其他标签页刚执行升级刷新，本页顺延 ${Math.ceil(
+            remain / 1000
+          )}s 后自动更新至 v${targetVersion}`
+        );
+        scheduleVersionSyncReload(targetVersion, remain);
+        return false;
+      }
+
+      writeVersionSyncLastReloadTs(now);
+      setVersionSyncSessionGuard(targetVersion);
+      pendingVersionSyncTarget = '';
+      log(
+        `检测到其他标签页已升级至 v${targetVersion}（当前 v${SCRIPT_VERSION}），自动刷新本页完成同步更新...`
+      );
+      window.location.reload();
+      return true;
+    };
+
+    try {
+      if (navigator.locks && typeof navigator.locks.request === 'function') {
+        return await navigator.locks.request(CONFIG.versionSyncReloadLockName, async () =>
+          runCriticalSection()
+        );
+      }
+      return runCriticalSection();
+    } catch (err) {
+      console.warn('[Gemini Auto Allow] 跨 Tab 版本同步互斥锁异常，回退直接执行:', err);
+      return runCriticalSection();
+    } finally {
+      versionSyncAttemptInFlight = false;
+    }
+  }
+
+  function handleIncomingVersionAnnouncement(payload) {
+    if (!IS_TOP || runtimeDisposed || !payload || typeof payload !== 'object') return false;
+    const incomingVer = typeof payload.version === 'string' ? payload.version.trim() : '';
+    if (!incomingVer || compareSemver(incomingVer, SCRIPT_VERSION) <= 0) return false;
+
+    const guardedVersion = getVersionSyncSessionGuard();
+    if (guardedVersion && compareSemver(guardedVersion, incomingVer) >= 0) {
+      return false;
+    }
+
+    const jitterMs = getRandomInt(300, 1200);
+    log(
+      `收到跨 Tab 新版广播（v${incomingVer} > 当前 v${SCRIPT_VERSION}），已加入安全错峰自动更新队列`
+    );
+    scheduleVersionSyncReload(incomingVer, jitterMs);
+    return true;
+  }
+
+  function announceCurrentVersion() {
+    if (!IS_TOP || runtimeDisposed) return;
+    const stored = readLatestVersionRecord();
+    if (stored && compareSemver(stored.version, SCRIPT_VERSION) > 0) {
+      handleIncomingVersionAnnouncement(stored);
+      return;
+    }
+    if (!stored || compareSemver(SCRIPT_VERSION, stored.version) > 0) {
+      writeLatestVersionRecord(SCRIPT_VERSION);
+      log(`已向其他标签页广播当前脚本版本 v${SCRIPT_VERSION}`);
+    }
+  }
+
+  function checkStoredVersionForSync() {
+    if (!IS_TOP || runtimeDisposed) return;
+    const stored = readLatestVersionRecord();
+    if (stored && compareSemver(stored.version, SCRIPT_VERSION) > 0) {
+      handleIncomingVersionAnnouncement(stored);
+    }
+  }
+
   if (tabFocusChannel) {
     addManagedListener(tabFocusChannel, 'message', (e) => {
       if (runtimeDisposed) return;
@@ -2433,13 +2709,28 @@
         }, CONFIG.closedTabGraceMs + 150);
         return;
       }
+      if (data && data.type === 'SCRIPT_VERSION_ANNOUNCE') {
+        handleIncomingVersionAnnouncement(data);
+        return;
+      }
       handleIncomingFocusRequest(data);
     });
   }
 
-  // 监听跨 Tab 存储广播（全局刷新限流 + 多账号额度实时同步 + 跨 Tab 聚焦 + 热更新同步）
+  // 监听跨 Tab 存储广播（全局刷新限流 + 多账号额度实时同步 + 跨 Tab 聚焦 + 跨 Tab 版本同步）
   if (IS_TOP) {
+    addManagedListener(window, 'pageshow', () => {
+      if (runtimeDisposed) return;
+      checkStoredVersionForSync();
+    });
     addManagedListener(window, 'storage', (e) => {
+      if (runtimeDisposed) return;
+      if (e.key === CONFIG.versionSyncStorageKey && e.newValue) {
+        try {
+          handleIncomingVersionAnnouncement(JSON.parse(e.newValue));
+        } catch {}
+        return;
+      }
       if (runtimeDisposed) return;
       if (e.key === CONFIG.globalRefreshStorageKey && e.newValue) {
         try {
@@ -7806,6 +8097,7 @@
     }
     startAutoRefreshLoop();
     startUsageAndRegistryLoop();
+    announceCurrentVersion();
 
     scheduleScan();
     managedSetInterval(() => {
@@ -7864,6 +8156,16 @@
       setAutoPresetEnabled,
       resetAutoPresetRouteState,
       SCRIPT_VERSION,
+      compareSemver,
+      announceCurrentVersion,
+      handleIncomingVersionAnnouncement,
+      isTabSafeForVersionReload,
+      attemptVersionSyncReload,
+      getVersionSyncState: () => ({
+        pendingVersionSyncTarget,
+        hasTimer: versionSyncTimer !== null,
+        sessionGuard: getVersionSyncSessionGuard(),
+      }),
       disposeCurrentRuntime,
       isRuntimeDisposed: () => runtimeDisposed,
       getUsageState: () => ({ ...usageState }),
