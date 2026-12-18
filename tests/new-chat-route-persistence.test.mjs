@@ -309,9 +309,8 @@ test('场景 2：从已完成对话切换到新对话页、不相干页面或其
 
   const reg1 = api.readAccountRegistry();
   const curTab1 = reg1.accounts['7']?.tabs?.[api.getTabId()];
-  assert.ok(curTab1, '切页后应立即同步当前 Tab 快照');
-  assert.equal(curTab1.autopilotStatus, 'idle');
-  assert.equal(api.classifyTabRecord(curTab1).shortLabel, '新对话');
+  assert.equal(curTab1, undefined, '切换到未开始的新对话页后应直接视作关闭并移除 Tab 快照');
+  assert.ok(reg1.accounts['7'], '移除非对话 Tab 后应保留账号记录');
 
   // 2) 发送消息进入新会话 /u/7/app/conv-2 并再次进入 done 后，切换到不相干页面 /u/7/usage
   locationObj.pathname = '/u/7/app/conv-2';
@@ -330,7 +329,8 @@ test('场景 2：从已完成对话切换到新对话页、不相干页面或其
 
   const reg2 = api.readAccountRegistry();
   const curTab2 = reg2.accounts['7']?.tabs?.[api.getTabId()];
-  assert.equal(api.classifyTabRecord(curTab2).shortLabel, '非对话');
+  assert.equal(curTab2, undefined, '切换到非对话页后应直接视作关闭并移除 Tab 快照');
+  assert.ok(reg2.accounts['7'], '移除非对话 Tab 后应保留账号记录');
 
   // 3) 从会话 conv-3（已完成）直接切到会话 conv-4，也必须重置已完成状态
   locationObj.pathname = '/u/7/app/conv-3';
