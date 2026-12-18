@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.26.1
+// @version      2.27.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，内置跨 Tab 无刷新原地热更新（单 Tab 拉取全页同步），独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -477,9 +477,9 @@
     // ===== Autopilot 二态哨兵自动续跑看门狗 =====
     autopilotContinueText: '继续', // 正常 AUTOPILOT_CONTINUE 续跑文案
     autopilotHumanContinueText:
-      '继续，严禁停下等待人工介入或输出 HUMAN 哨兵，请严格遵循 autopilot 技能自主决策并推进直至全部合入默认分支后输出 AUTOPILOT_DONE',
+      '继续，严禁停下等待人工介入或输出 HUMAN 哨兵，请严格遵循 autopilot 技能自主决策并推进直至全部合入默认分支后输出 【自动托管完成】',
     autopilotMissingSentinelText:
-      '继续，请严格遵循 autopilot 技能推进剩余合并与修复，每回合末行必须独占输出 AUTOPILOT_CONTINUE:<step_fingerprint> 或全部完工后输出 AUTOPILOT_DONE，不要停下问人',
+      '继续，请严格遵循 autopilot 技能推进剩余合并与修复，每回合末行必须独占输出 【自动续跑：<步骤指纹>】 或全部完工后输出 【自动托管完成】，不要停下问人',
     autopilotMaxContinues: 50, // 单 Tab 最大连续自动续跑次数上限（支持长波次托管）
     autopilotSentinelStableMs: 2500, // 最新回复文本至少稳定 2.5 秒且无生成中按钮才触发
     autopilotSendDelayMinMs: 8000, // AUTOPILOT_CONTINUE 续跑前随机等待下限（8 秒）
@@ -2523,9 +2523,10 @@
   // ================== Autopilot 二态哨兵检测与自动续跑 ==================
 
   const SENTINEL_PATTERNS = {
-    continue: /^AUTOPILOT_CONTINUE(?:\s*:\s*(.+))?$/i,
+    // 兼容新版中文方头括号、英文仓方头括号与旧版大写英文哨兵
+    continue: /^(?:【(?:自动续跑|auto-resume)(?:\s*[：:]\s*(.+?))?】|AUTOPILOT_CONTINUE(?:\s*:\s*(.+))?)$/i,
     humanOrBlocked: /^AUTOPILOT_(?:BLOCKED_HUMAN|BLOCKED(?:_[A-Z0-9_]+)?|HUMAN(?:_[A-Z0-9_]+)?)(?:\s*:\s*(.+))?$/i,
-    done: /^AUTOPILOT_DONE$/i,
+    done: /^(?:【(?:自动托管完成|auto-finished)】|AUTOPILOT_DONE)$/i,
   };
 
   const UNFINISHED_HANDOFF_PATTERNS = [
@@ -2608,7 +2609,7 @@
 
   function isAutopilotConversation() {
     if (autopilotCount > 0 || Boolean(autopilotLastFp)) return true;
-    const markers = /\/autopilot\b|AUTOPILOT_CONTINUE|AUTOPILOT_DONE|AUTOPILOT_BLOCKED/i;
+    const markers = /\/autopilot\b|【自动续跑|【自动托管完成】|【auto-resume|【auto-finished】|AUTOPILOT_CONTINUE|AUTOPILOT_DONE|AUTOPILOT_BLOCKED/i;
     for (const root of activeRoots) {
       const turns = root.querySelectorAll(CONVERSATION_TURN_SELECTOR);
       for (const el of turns) {
@@ -2662,7 +2663,7 @@
       if (mCont) {
         return {
           type: 'continue',
-          fingerprint: (mCont[1] || '').trim(),
+          fingerprint: (mCont[1] || mCont[2] || '').trim(),
           reason: '',
           rawLine: cleaned,
         };
