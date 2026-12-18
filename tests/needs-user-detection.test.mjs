@@ -78,6 +78,10 @@ test('非托管对话缺失显式哨兵时，启发式兜底能识别结尾问�
   assert.equal(promptRes?.type, 'needs_user');
   assert.equal(promptRes?.heuristic, true);
 
+  const qListRes = parseLastLineSentinel('如果你想先继续刚才的设置，直接回复 Q1–Q5 就行。', false);
+  assert.equal(qListRes?.type, 'needs_user');
+  assert.equal(qListRes?.heuristic, true);
+
   // 活跃 autopilot 对话不应被普通问句启发式误判成 needs_user
   const autopilotRes = parseLastLineSentinel('已整理好迁移清单，你觉得这样可以吗？', true);
   assert.equal(autopilotRes, null);

@@ -2817,6 +2817,8 @@
     /你倾向(?:于)?哪|选择哪个方案|哪(?:个|种)方案|是否同意|是否确认/,
     /等待你(?:的)?(?:确认|回复|决定|反馈|验收|选择)/,
     /\b(?:which option|would you like|please confirm|let me know (?:which|what|if))\b/i,
+    /(?:直接)?回复\s*Q\d+/i,
+    /\bQ\d+\s*[–—~\-]\s*Q\d+\b/i,
   ];
 
   const UNFINISHED_HANDOFF_PATTERNS = [
