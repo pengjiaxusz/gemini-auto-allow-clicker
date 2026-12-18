@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.24.1
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
+// @version      2.25.0
+// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（3~5 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
 // @match        https://google.com/sorry/*
@@ -496,6 +496,18 @@
     panelMinWidthPx: 260, // 桌面端悬浮面板最小宽度
     panelMaxWidthPx: 560, // 桌面端悬浮面板最大宽度
     mobileBreakpointPx: 640, // 窄屏断点：<= 640px 展开时切换为右侧滑出抽屉
+
+    // ===== 新对话自动预设切换（语言无关：任务模式 + Neon 模型） =====
+    autoPresetStorageKey: '__GEMINI_AUTO_ALLOW_AUTO_PRESET_V1__',
+    autoPresetTaskDataValue: '40', // 任务模式分段按钮的语言无关 data-value 枚举值
+    autoPresetChatDataValue: '0', // 对话模式分段按钮的语言无关 data-value 枚举值
+    autoPresetTaskJslogPrefix: '370080;', // 任务模式按钮的语言无关 jslog 标识前缀
+    autoPresetTargetModelName: 'neon', // 目标模型专有代号（跨语言界面保持英文）
+    autoPresetTargetModelId: 'e6fa609c3fa255c0', // Neon 模型在 BardVeMetadataKey 中的语言无关 ID
+    autoPresetMenuWaitMs: 120, // 打开模型下拉菜单后等待选项渲染的轮询间隔
+    autoPresetMenuMaxAttempts: 12, // 等待模型下拉菜单选项的最大轮询次数
+    autoPresetActionCooldownMs: 600, // 自动切换动作之间的最小冷却间隔
+    autoPresetMaxAttemptsPerRoute: 4, // 单次路由会话中每项预设的最大尝试次数
   };
 
   const IS_TOP = window.self === window.top;
@@ -803,6 +815,9 @@
   let autopilotBtn = null;
   let autopilotMetaEl = null;
   let autopilotSwitchEl = null;
+  let autoPresetBtn = null;
+  let autoPresetMetaEl = null;
+  let autoPresetSwitchEl = null;
   let accountsHeaderEl = null;
   let sortCycleBtnEl = null;
   let accountsListEl = null;
@@ -902,6 +917,48 @@
   }
 
   let accountSortMode = loadAccountSortMode();
+
+  function loadAutoPresetEnabled() {
+    try {
+      const saved = localStorage.getItem(CONFIG.autoPresetStorageKey);
+      if (saved === '0' || saved === 'false') return false;
+      if (saved === '1' || saved === 'true') return true;
+    } catch {}
+    const gmSaved = readGmStorageRaw(CONFIG.autoPresetStorageKey);
+    if (gmSaved === '0' || gmSaved === 'false') {
+      try {
+        localStorage.setItem(CONFIG.autoPresetStorageKey, '0');
+      } catch {}
+      return false;
+    }
+    if (gmSaved === '1' || gmSaved === 'true') {
+      try {
+        localStorage.setItem(CONFIG.autoPresetStorageKey, '1');
+      } catch {}
+      return true;
+    }
+    return true;
+  }
+
+  function saveAutoPresetEnabled(nextEnabled) {
+    const raw = nextEnabled ? '1' : '0';
+    try {
+      localStorage.setItem(CONFIG.autoPresetStorageKey, raw);
+    } catch {}
+    writeGmStorageRaw(CONFIG.autoPresetStorageKey, raw);
+  }
+
+  let autoPresetEnabled = loadAutoPresetEnabled();
+  const autoPresetRouteState = {
+    pathname: lastObservedPathname,
+    taskDone: false,
+    taskAttempts: 0,
+    modelDone: false,
+    modelAttempts: 0,
+    menuOpenInFlight: false,
+    menuPollTimer: null,
+    lastActionAt: 0,
+  };
 
   const clickedAt = new WeakMap();
   const pendingClicks = new Map(); // btn -> { timerId, delayMs, label }
@@ -3501,6 +3558,389 @@
     return { hasActiveBlockingDialog };
   }
 
+
+  // ================== 新对话自动切换任务模式与 Neon 模型（语言无关） ==================
+
+  function clearAutoPresetMenuPollTimer() {
+    if (autoPresetRouteState.menuPollTimer !== null) {
+      window.clearTimeout(autoPresetRouteState.menuPollTimer);
+      autoPresetRouteState.menuPollTimer = null;
+    }
+    autoPresetRouteState.menuOpenInFlight = false;
+  }
+
+  function resetAutoPresetRouteState(nextPath = getCurrentPathname()) {
+    clearAutoPresetMenuPollTimer();
+    autoPresetRouteState.pathname = String(nextPath || '');
+    autoPresetRouteState.taskDone = false;
+    autoPresetRouteState.taskAttempts = 0;
+    autoPresetRouteState.modelDone = false;
+    autoPresetRouteState.modelAttempts = 0;
+    autoPresetRouteState.lastActionAt = 0;
+  }
+
+  function decodeBardVeMetadataFromJslog(jslog) {
+    if (!jslog || typeof jslog !== 'string') return '';
+    const match = jslog.match(/BardVeMetadataKey:([A-Za-z0-9+/_=-]+)/);
+    if (!match || !match[1]) return '';
+    try {
+      const normalized = match[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+      if (typeof atob === 'function') {
+        return atob(padded);
+      }
+      if (typeof Buffer !== 'undefined') {
+        return Buffer.from(padded, 'base64').toString('utf8');
+      }
+    } catch {}
+    return '';
+  }
+
+  function queryAllAcrossRoots(selector) {
+    const out = [];
+    const seen = new Set();
+    const roots = activeRoots.size > 0 ? activeRoots : [document];
+    for (const root of roots) {
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      try {
+        for (const el of root.querySelectorAll(selector)) {
+          if (el && !seen.has(el)) {
+            seen.add(el);
+            out.push(el);
+          }
+        }
+      } catch {}
+    }
+    return out;
+  }
+
+  function isNeonTextMatch(rawText) {
+    const text = normalizeText(rawText);
+    if (!text) return false;
+    return new RegExp(`\\b${CONFIG.autoPresetTargetModelName}\\b`, 'i').test(text);
+  }
+
+  function findTaskModeToggleTarget() {
+    // 策略 1：优先匹配 gem-segmented-button-row 内 data-value="40" 或 jslog 前缀 370080; 的任务按钮
+    const rows = queryAllAcrossRoots('gem-segmented-button-row');
+    for (const row of rows) {
+      if (!row || row.closest?.(`[${UI_ATTR}]`)) continue;
+      const segments = Array.from(row.querySelectorAll?.('gem-segmented-button') || []);
+      if (segments.length < 2) continue;
+
+      let taskSeg = segments.find(
+        (seg) => seg.getAttribute?.('data-value') === CONFIG.autoPresetTaskDataValue
+      );
+      if (!taskSeg) {
+        taskSeg = segments.find((seg) => {
+          const innerBtn = seg.querySelector?.('button');
+          const jslog = innerBtn?.getAttribute?.('jslog') || '';
+          return jslog.startsWith(CONFIG.autoPresetTaskJslogPrefix);
+        });
+      }
+      if (!taskSeg) continue;
+
+      const btn = taskSeg.querySelector?.('button') || taskSeg;
+      const isSelected =
+        Boolean(taskSeg.classList?.contains?.('gem-segmented-button-selected')) ||
+        btn.getAttribute?.('aria-pressed') === 'true';
+      return { row, segment: taskSeg, button: btn, isSelected };
+    }
+
+    // 策略 2：兜底按独立 jslog 前缀 370080; 定位任务按钮，完全不依赖界面文字语言
+    const jslogBtns = queryAllAcrossRoots('button[jslog]');
+    for (const btn of jslogBtns) {
+      if (!btn || btn.closest?.(`[${UI_ATTR}]`)) continue;
+      const jslog = btn.getAttribute?.('jslog') || '';
+      if (!jslog.startsWith(CONFIG.autoPresetTaskJslogPrefix)) continue;
+      const seg = btn.closest?.('gem-segmented-button') || null;
+      const isSelected =
+        Boolean(seg?.classList?.contains?.('gem-segmented-button-selected')) ||
+        btn.getAttribute?.('aria-pressed') === 'true';
+      return {
+        row: btn.closest?.('gem-segmented-button-row') || null,
+        segment: seg,
+        button: btn,
+        isSelected,
+      };
+    }
+
+    return null;
+  }
+
+  function findModelPickerButton() {
+    const directBtns = queryAllAcrossRoots('button[data-test-id="bard-mode-menu-button"]');
+    for (const btn of directBtns) {
+      if (btn && btn.isConnected !== false && !btn.closest?.(`[${UI_ATTR}]`)) {
+        return btn;
+      }
+    }
+    const fallbackBtns = queryAllAcrossRoots('bard-mode-switcher button[aria-haspopup="true"]');
+    for (const btn of fallbackBtns) {
+      if (btn && btn.isConnected !== false && !btn.closest?.(`[${UI_ATTR}]`)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function isElementMatchedNeonModel(el) {
+    if (!el) return false;
+    // 1. 优先校验 jslog 中 BardVeMetadataKey 解码后的语言无关模型 ID
+    const jslog = el.getAttribute?.('jslog') || '';
+    if (jslog) {
+      const decoded = decodeBardVeMetadataFromJslog(jslog);
+      if (decoded && decoded.includes(CONFIG.autoPresetTargetModelId)) {
+        return true;
+      }
+    }
+    // 2. 校验 data-test-id 等语言无关属性
+    const testId = (el.getAttribute?.('data-test-id') || '').toLowerCase();
+    if (testId && testId.includes(CONFIG.autoPresetTargetModelName)) {
+      return true;
+    }
+    // 3. 校验主标签文本（Neon 为专有名词，全语言界面统一展示）
+    const primaryLabel = el.querySelector?.(
+      '.picker-primary-text, [data-test-id="logo-pill-label-container"]'
+    );
+    if (primaryLabel && isNeonTextMatch(primaryLabel.textContent || '')) {
+      return true;
+    }
+    return false;
+  }
+
+  function findOpenModelMenuContainers(pickerBtn) {
+    const containers = [];
+    const seen = new Set();
+    const pushIfValid = (el) => {
+      if (el && el.isConnected !== false && !seen.has(el) && !el.closest?.(`[${UI_ATTR}]`)) {
+        seen.add(el);
+        containers.push(el);
+      }
+    };
+
+    // 1. 优先通过 aria-controls 精准定位触发按钮对应的菜单节点
+    const controlsId = pickerBtn?.getAttribute?.('aria-controls') || '';
+    if (controlsId && typeof document.getElementById === 'function') {
+      pushIfValid(document.getElementById(controlsId));
+    }
+
+    // 2. 兜底扫描 Angular CDK Overlay 与标准菜单角色容器
+    const menuSelectors = [
+      '.cdk-overlay-container [role="menu"]',
+      '.cdk-overlay-container [role="listbox"]',
+      '.cdk-overlay-container .mat-mdc-menu-panel',
+      '.cdk-overlay-pane',
+      '[role="menu"]',
+      'bard-mode-switcher gem-popover',
+    ].join(', ');
+    for (const el of queryAllAcrossRoots(menuSelectors)) {
+      pushIfValid(el);
+    }
+
+    return containers;
+  }
+
+  function findNeonOptionInMenu(pickerBtn) {
+    const containers = findOpenModelMenuContainers(pickerBtn);
+    const itemSelector = [
+      'button[data-test-id^="bard-mode-option-"]',
+      'button[role="menuitem"]',
+      'button[role="menuitemradio"]',
+      '[role="menuitem"]',
+      '[role="menuitemradio"]',
+      '[role="option"]',
+      'button.mat-mdc-menu-item',
+      'button',
+    ].join(', ');
+
+    for (const container of containers) {
+      const items = Array.from(container.querySelectorAll?.(itemSelector) || []);
+      for (const item of items) {
+        if (!item || item === pickerBtn || item.closest?.(`[${UI_ATTR}]`)) continue;
+
+        const jslog = item.getAttribute?.('jslog') || '';
+        const decodedJslog = decodeBardVeMetadataFromJslog(jslog);
+        const testId = (item.getAttribute?.('data-test-id') || '').toLowerCase();
+        const text = extractCleanButtonText(item) || normalizeText(item.textContent || '');
+
+        const matchedById = Boolean(
+          decodedJslog && decodedJslog.includes(CONFIG.autoPresetTargetModelId)
+        );
+        const matchedByTestId = Boolean(
+          testId && testId.includes(CONFIG.autoPresetTargetModelName)
+        );
+        const matchedByName = isNeonTextMatch(text);
+
+        if (matchedById || matchedByTestId || matchedByName) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }
+
+  function closeModelMenuIfExpanded(pickerBtn) {
+    if (!pickerBtn || pickerBtn.isConnected === false) return;
+    if (pickerBtn.getAttribute?.('aria-expanded') === 'true') {
+      dispatchRobustClick(pickerBtn);
+    }
+  }
+
+  function pollForNeonMenuOption(pickerBtn, attempt = 0) {
+    autoPresetRouteState.menuPollTimer = null;
+
+    if (!autoPresetEnabled || !isNewChatPage()) {
+      clearAutoPresetMenuPollTimer();
+      updateAutoPresetUI();
+      return;
+    }
+
+    if (pickerBtn && isElementMatchedNeonModel(pickerBtn)) {
+      autoPresetRouteState.modelDone = true;
+      clearAutoPresetMenuPollTimer();
+      updateAutoPresetUI();
+      return;
+    }
+
+    const neonOption = findNeonOptionInMenu(pickerBtn);
+    if (neonOption) {
+      if (isDisabledButton(neonOption) || !isClickable(neonOption)) {
+        closeModelMenuIfExpanded(pickerBtn);
+        autoPresetRouteState.modelDone = true;
+        clearAutoPresetMenuPollTimer();
+        log('模型下拉菜单中的 Neon 选项当前不可用，本次路由跳过自动切换');
+        updateAutoPresetUI();
+        return;
+      }
+      dispatchRobustClick(neonOption);
+      autoPresetRouteState.modelDone = true;
+      autoPresetRouteState.lastActionAt = Date.now();
+      clearAutoPresetMenuPollTimer();
+      log('已自动切换模型至 Neon');
+      updateAutoPresetUI();
+      return;
+    }
+
+    if (attempt + 1 >= CONFIG.autoPresetMenuMaxAttempts) {
+      closeModelMenuIfExpanded(pickerBtn);
+      autoPresetRouteState.modelDone = true;
+      clearAutoPresetMenuPollTimer();
+      log('模型下拉菜单中未找到 Neon 选项，已关闭菜单并停止本次路由重试');
+      updateAutoPresetUI();
+      return;
+    }
+
+    autoPresetRouteState.menuPollTimer = window.setTimeout(() => {
+      pollForNeonMenuOption(pickerBtn, attempt + 1);
+    }, CONFIG.autoPresetMenuWaitMs);
+  }
+
+  function ensureAutoPresetOnNewChat() {
+    if (!IS_TOP || !autoPresetEnabled || !isNewChatPage()) {
+      return false;
+    }
+
+    const currentPath = getCurrentPathname();
+    if (autoPresetRouteState.pathname !== currentPath) {
+      resetAutoPresetRouteState(currentPath);
+    }
+
+    if (autoPresetRouteState.taskDone && autoPresetRouteState.modelDone) {
+      return false;
+    }
+
+    const now = Date.now();
+
+    // 第一步：优先切换至任务模式（避免切模式后页面重置模型选择器）
+    if (!autoPresetRouteState.taskDone) {
+      const taskTarget = findTaskModeToggleTarget();
+      if (taskTarget) {
+        if (taskTarget.isSelected) {
+          autoPresetRouteState.taskDone = true;
+          updateAutoPresetUI();
+        } else if (autoPresetRouteState.taskAttempts >= CONFIG.autoPresetMaxAttemptsPerRoute) {
+          autoPresetRouteState.taskDone = true;
+          updateAutoPresetUI();
+        } else if (
+          now - autoPresetRouteState.lastActionAt >= CONFIG.autoPresetActionCooldownMs &&
+          !isDisabledButton(taskTarget.button) &&
+          isClickable(taskTarget.button)
+        ) {
+          autoPresetRouteState.taskAttempts += 1;
+          autoPresetRouteState.lastActionAt = now;
+          dispatchRobustClick(taskTarget.button);
+          log('已自动切换至任务模式（data-value=40）');
+          updateAutoPresetUI();
+          scheduleScan();
+          return true;
+        } else {
+          return false;
+        }
+      }
+    }
+
+    // 第二步：切换模型至 Neon
+    if (autoPresetRouteState.modelDone || autoPresetRouteState.menuOpenInFlight) {
+      return false;
+    }
+    if (now - autoPresetRouteState.lastActionAt < CONFIG.autoPresetActionCooldownMs) {
+      return false;
+    }
+
+    const pickerBtn = findModelPickerButton();
+    if (!pickerBtn) {
+      return false;
+    }
+
+    if (isElementMatchedNeonModel(pickerBtn)) {
+      autoPresetRouteState.modelDone = true;
+      updateAutoPresetUI();
+      return false;
+    }
+
+    if (autoPresetRouteState.modelAttempts >= CONFIG.autoPresetMaxAttemptsPerRoute) {
+      autoPresetRouteState.modelDone = true;
+      updateAutoPresetUI();
+      return false;
+    }
+
+    if (isDisabledButton(pickerBtn) || !isClickable(pickerBtn)) {
+      return false;
+    }
+
+    autoPresetRouteState.modelAttempts += 1;
+    autoPresetRouteState.lastActionAt = now;
+    autoPresetRouteState.menuOpenInFlight = true;
+    updateAutoPresetUI();
+
+    if (pickerBtn.getAttribute?.('aria-expanded') !== 'true') {
+      dispatchRobustClick(pickerBtn);
+    }
+
+    autoPresetRouteState.menuPollTimer = window.setTimeout(() => {
+      pollForNeonMenuOption(pickerBtn, 0);
+    }, CONFIG.autoPresetMenuWaitMs);
+    return true;
+  }
+
+  function setAutoPresetEnabled(nextState) {
+    autoPresetEnabled = Boolean(nextState);
+    saveAutoPresetEnabled(autoPresetEnabled);
+    if (!autoPresetEnabled) {
+      clearAutoPresetMenuPollTimer();
+    } else if (isNewChatPage()) {
+      resetAutoPresetRouteState(getCurrentPathname());
+      scheduleScan();
+    }
+    updateAutoPresetUI();
+    log(
+      autoPresetEnabled
+        ? '已开启新对话自动切换 Neon 与任务模式'
+        : '已关闭新对话自动切换 Neon 与任务模式'
+    );
+  }
+
   // ================== 用量拉取与解析（支持多账号代刷） ==================
 
   function extractUsageInfoFromHtml(html) {
@@ -4577,6 +5017,9 @@
   }
 
   function scanAndClick() {
+    if (isNewChatPage()) {
+      ensureAutoPresetOnNewChat();
+    }
     if (!enabled) return;
 
     const onChatPage = isChatPage();
@@ -5223,6 +5666,48 @@
         autopilotBtn.title = '二态续跑：AUTOPILOT_CONTINUE/HUMAN 自动延迟发继续并校验送达，AUTOPILOT_DONE 自动停刷';
         break;
     }
+  }
+
+
+  function updateAutoPresetUI() {
+    if (!autoPresetBtn || !autoPresetMetaEl || !autoPresetSwitchEl) return;
+
+    if (!autoPresetEnabled) {
+      autoPresetMetaEl.textContent = '已关闭';
+      autoPresetMetaEl.style.color = '#71717a';
+      setQuietSwitchVisual(autoPresetSwitchEl, false);
+      autoPresetBtn.title = '点击开启新对话页自动切换任务模式与 Neon 模型（全局保存）';
+      return;
+    }
+
+    if (!isNewChatPage()) {
+      autoPresetMetaEl.textContent = '新对话生效';
+      autoPresetMetaEl.style.color = '#a1a1aa';
+      setQuietSwitchVisual(autoPresetSwitchEl, true, '#06b6d4');
+      autoPresetBtn.title = '已开启：进入 /app 新对话页时自动切换任务模式与 Neon 模型（点击关闭）';
+      return;
+    }
+
+    if (autoPresetRouteState.menuOpenInFlight) {
+      autoPresetMetaEl.textContent = '切换中...';
+      autoPresetMetaEl.style.color = '#67e8f9';
+      setQuietSwitchVisual(autoPresetSwitchEl, true, '#06b6d4');
+      autoPresetBtn.title = '正在自动切换任务模式与 Neon 模型';
+      return;
+    }
+
+    if (autoPresetRouteState.taskDone && autoPresetRouteState.modelDone) {
+      autoPresetMetaEl.textContent = '已就绪 ✓';
+      autoPresetMetaEl.style.color = '#4ade80';
+      setQuietSwitchVisual(autoPresetSwitchEl, true, '#06b6d4');
+      autoPresetBtn.title = '当前新对话页已完成自动预设检查（手动改选后不再覆盖）';
+      return;
+    }
+
+    autoPresetMetaEl.textContent = '待命';
+    autoPresetMetaEl.style.color = '#a1a1aa';
+    setQuietSwitchVisual(autoPresetSwitchEl, true, '#06b6d4');
+    autoPresetBtn.title = '已开启：等待页面加载完成后自动切换任务模式与 Neon 模型（点击关闭）';
   }
 
   function updateToggleUI() {
@@ -6447,8 +6932,19 @@
       }
     });
 
+    const presetRow = buildSwitchRow(
+      'auto-preset',
+      '默认 Neon·任务',
+      '开启后在 /app 新对话页自动切换至任务模式与 Neon 模型（语言无关，全局持久化）'
+    );
+    presetRow.rowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setAutoPresetEnabled(!autoPresetEnabled);
+    });
+
     switchCard.appendChild(autoRow.rowBtn);
     switchCard.appendChild(apRow.rowBtn);
+    switchCard.appendChild(presetRow.rowBtn);
 
     // 账号分区栏（左：纯文本计数；右：单按钮循环切换排序）
     const sectionBar = document.createElement('div');
@@ -6637,6 +7133,9 @@
     autopilotBtn = apRow.rowBtn;
     autopilotMetaEl = apRow.metaEl;
     autopilotSwitchEl = apRow.swEl;
+    autoPresetBtn = presetRow.rowBtn;
+    autoPresetMetaEl = presetRow.metaEl;
+    autoPresetSwitchEl = presetRow.swEl;
     accountsHeaderEl = accSectionHeader;
     sortCycleBtnEl = sortCycleBtn;
     accountsListEl = accList;
@@ -6678,6 +7177,7 @@
     updateUsageUI(true);
     updateToggleUI();
     updateAutopilotUI();
+    updateAutoPresetUI();
     window.requestAnimationFrame(() => applyUIPosition(uiLayoutState.collapsed));
   }
 
@@ -6688,6 +7188,9 @@
       GM_registerMenuCommand('切换当前 Tab Auto Allow 开关', () => setEnabled(!enabled));
       GM_registerMenuCommand('切换当前 Tab Autopilot 自动续跑', () =>
         setAutopilotEnabled(!autopilotEnabled)
+      );
+      GM_registerMenuCommand('切换新对话自动 Neon/任务模式', () =>
+        setAutoPresetEnabled(!autoPresetEnabled)
       );
       GM_registerMenuCommand('重置当前 Tab Autopilot 续跑计数/熔断', () =>
         resetAutopilotState('菜单手动重置')
@@ -6785,6 +7288,7 @@
     clearAllPendingClicks(reason);
     cancelPendingAutopilot(reason);
     clearStuckWatch(reason);
+    resetAutoPresetRouteState(nextPath);
     autopilotCount = 0;
     autopilotLastFp = '';
     autopilotSameFpCount = 0;
@@ -6807,6 +7311,7 @@
     upsertCurrentTabHeartbeat(false);
     updateToggleUI();
     updateAutopilotUI();
+    updateAutoPresetUI();
     updateCollapsedPillUI();
     updateUsageUI(true);
     log(`已重置页面运行与显示状态（${reason}）`);
@@ -6818,7 +7323,7 @@
     const prevPath = lastObservedPathname;
     if (nextPath !== prevPath) {
       resetPageRuntimeState(`页面切换 ${prevPath || '/'} -> ${nextPath || '/'} (${trigger})`, nextPath);
-      if (isChatPage(nextPath) && enabled) {
+      if ((isChatPage(nextPath) && enabled) || (isNewChatPage(nextPath) && autoPresetEnabled)) {
         scheduleScan();
       }
       return true;
@@ -7009,11 +7514,11 @@
 
     scheduleScan();
     window.setInterval(() => {
-      if (enabled) scanAndClick();
+      if (enabled || (autoPresetEnabled && isNewChatPage())) scanAndClick();
     }, CONFIG.fallbackIntervalMs);
 
     log(
-      `已启动 v2.22.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
+      `已启动 v2.25.0（账号: #${getAccountIndex()}，TabID: ${TAB_ID}，状态: ${
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
@@ -7054,6 +7559,12 @@
       observeRoot,
       scanAndClick,
       findBreakReminderDialog,
+      ensureAutoPresetOnNewChat,
+      findTaskModeToggleTarget,
+      findModelPickerButton,
+      findNeonOptionInMenu,
+      setAutoPresetEnabled,
+      resetAutoPresetRouteState,
       getUsageState: () => ({ ...usageState }),
       getRuntimeState: () => ({
         enabled,
@@ -7067,6 +7578,10 @@
         dismissedDialogCount,
         pendingClicksCount: pendingClicks.size,
         pendingDialogClicksCount: pendingDialogClicks.size,
+        autoPresetEnabled,
+        autoPresetTaskDone: autoPresetRouteState.taskDone,
+        autoPresetModelDone: autoPresetRouteState.modelDone,
+        autoPresetMenuOpenInFlight: autoPresetRouteState.menuOpenInFlight,
       }),
       setRuntimeStateForTest: (patch = {}) => {
         if (typeof patch.enabled === 'boolean') enabled = patch.enabled;
