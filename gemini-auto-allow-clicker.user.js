@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.28.0
+// @version      2.29.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.28.0';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.0';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -459,6 +459,7 @@
 
     // ===== 多账号额度汇总与跨 Tab 同步 =====
     multiAccountStorageKey: '__GEMINI_AUTO_ALLOW_ACCOUNTS_V1__',
+    pinnedSessionsStorageKey: '__GEMINI_AUTO_ALLOW_PINNED_SESSIONS_V1__',
     tabFocusStorageKey: '__GEMINI_AUTO_ALLOW_FOCUS_TAB_V1__',
     tabIdSessionKey: '__GEMINI_AUTO_ALLOW_TAB_ID_V1__',
     tabCreatedAtSessionKey: '__GEMINI_AUTO_ALLOW_TAB_CREATED_AT_V1__',
@@ -1165,6 +1166,197 @@
       localStorage.setItem(CONFIG.multiAccountStorageKey, serialized);
     } catch {}
     writeGmStorageRaw(CONFIG.multiAccountStorageKey, serialized);
+  }
+
+
+  // ================== 会话钉住（Pinned Sessions）持久化与匹配 ==================
+
+  function normalizePinnedSessionUrl(rawUrl, fallbackUrl = '') {
+    const sanitized = sanitizeGeminiUrl(rawUrl, fallbackUrl);
+    if (!sanitized) return '';
+    try {
+      const parsed = new URL(sanitized);
+      parsed.hash = '';
+      parsed.search = '';
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  }
+
+  function parsePinnedSessionsRaw(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const parsed = JSON.parse(raw);
+      const rawList = Array.isArray(parsed)
+        ? parsed
+        : parsed && Array.isArray(parsed.items)
+        ? parsed.items
+        : null;
+      if (!rawList) return null;
+      const seen = new Set();
+      const items = [];
+      for (const entry of rawList) {
+        if (!entry || typeof entry !== 'object') continue;
+        const url = normalizePinnedSessionUrl(entry.url);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        items.push({
+          url,
+          title: String(entry.title || '对话').slice(0, 48),
+          accountIndex: Number.isInteger(Number(entry.accountIndex)) ? Number(entry.accountIndex) : 0,
+          prefix: typeof entry.prefix === 'string' && /^\/u\/\d+$/.test(entry.prefix) ? entry.prefix : '/u/0',
+          pinnedAt: typeof entry.pinnedAt === 'number' ? entry.pinnedAt : 0,
+        });
+      }
+      return {
+        items,
+        savedAt: !Array.isArray(parsed) && typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function loadPinnedSessions() {
+    let lsData = null;
+    try {
+      lsData = parsePinnedSessionsRaw(localStorage.getItem(CONFIG.pinnedSessionsStorageKey));
+    } catch {}
+    const gmData = parsePinnedSessionsRaw(readGmStorageRaw(CONFIG.pinnedSessionsStorageKey));
+
+    if (!lsData && gmData) {
+      try {
+        localStorage.setItem(CONFIG.pinnedSessionsStorageKey, JSON.stringify(gmData));
+      } catch {}
+      return gmData.items;
+    }
+    if (lsData && gmData) {
+      if (gmData.savedAt > lsData.savedAt) {
+        try {
+          localStorage.setItem(CONFIG.pinnedSessionsStorageKey, JSON.stringify(gmData));
+        } catch {}
+        return gmData.items;
+      }
+      return lsData.items;
+    }
+    return lsData ? lsData.items : [];
+  }
+
+  function savePinnedSessions(items) {
+    const seen = new Set();
+    const cleanItems = [];
+    for (const entry of Array.isArray(items) ? items : []) {
+      if (!entry || typeof entry !== 'object') continue;
+      const url = normalizePinnedSessionUrl(entry.url);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      cleanItems.push({
+        url,
+        title: String(entry.title || '对话').slice(0, 48),
+        accountIndex: Number.isInteger(Number(entry.accountIndex)) ? Number(entry.accountIndex) : 0,
+        prefix: typeof entry.prefix === 'string' && /^\/u\/\d+$/.test(entry.prefix) ? entry.prefix : '/u/0',
+        pinnedAt: typeof entry.pinnedAt === 'number' ? entry.pinnedAt : Date.now(),
+      });
+    }
+    const payload = {
+      items: cleanItems,
+      savedAt: Date.now(),
+    };
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(payload);
+    } catch {
+      return cleanItems;
+    }
+    try {
+      localStorage.setItem(CONFIG.pinnedSessionsStorageKey, serialized);
+    } catch {}
+    writeGmStorageRaw(CONFIG.pinnedSessionsStorageKey, serialized);
+    return cleanItems;
+  }
+
+  function isSessionPinned(rawUrl, pinnedList = null) {
+    const normUrl = normalizePinnedSessionUrl(rawUrl);
+    if (!normUrl) return false;
+    const list = Array.isArray(pinnedList) ? pinnedList : loadPinnedSessions();
+    return list.some((item) => item.url === normUrl);
+  }
+
+  function togglePinSession(session) {
+    if (!session || typeof session !== 'object') return false;
+    const url = normalizePinnedSessionUrl(session.url);
+    if (!url) return false;
+    const list = loadPinnedSessions();
+    const existingIdx = list.findIndex((item) => item.url === url);
+    if (existingIdx !== -1) {
+      list.splice(existingIdx, 1);
+      savePinnedSessions(list);
+      updateUsageUI(true);
+      return false;
+    }
+    const accountIndex = Number.isInteger(Number(session.accountIndex))
+      ? Number(session.accountIndex)
+      : getAccountIndex();
+    list.push({
+      url,
+      title: String(session.title || '对话').slice(0, 48),
+      accountIndex,
+      prefix: getPrefixForAccount(accountIndex, session.prefix),
+      pinnedAt: Date.now(),
+    });
+    savePinnedSessions(list);
+    updateUsageUI(true);
+    return true;
+  }
+
+  function unpinSession(rawUrl) {
+    const url = normalizePinnedSessionUrl(rawUrl);
+    if (!url) return false;
+    const list = loadPinnedSessions();
+    const next = list.filter((item) => item.url !== url);
+    if (next.length === list.length) return false;
+    savePinnedSessions(next);
+    updateUsageUI(true);
+    return true;
+  }
+
+  function buildPinnedEntries(pinnedList, accounts, now = Date.now()) {
+    const liveByUrl = new Map();
+    for (const acc of Array.isArray(accounts) ? accounts : []) {
+      const accTabs = getActiveTabsForAccount(acc, now);
+      for (const t of accTabs) {
+        const normUrl = normalizePinnedSessionUrl(t.url);
+        if (!normUrl) continue;
+        const existing = liveByUrl.get(normUrl);
+        // 优先匹配当前活跃（非已关留存）且为本页的标签页
+        if (
+          !existing ||
+          (existing.tab.retainedClosed && !t.retainedClosed) ||
+          (!existing.tab.isCurrentTab && t.isCurrentTab)
+        ) {
+          liveByUrl.set(normUrl, { acc, tab: t });
+        }
+      }
+    }
+    return (Array.isArray(pinnedList) ? pinnedList : []).map((pin) => {
+      const matched = liveByUrl.get(pin.url) || null;
+      const liveTab = matched ? matched.tab : null;
+      const accIndex = matched ? matched.acc.index : pin.accountIndex;
+      const prefix = matched ? matched.acc.prefix : pin.prefix;
+      const isLiveOpen = Boolean(liveTab && !liveTab.retainedClosed);
+      return {
+        url: pin.url,
+        title: (liveTab && liveTab.title) || pin.title || '对话',
+        accountIndex: accIndex,
+        prefix,
+        pinnedAt: pin.pinnedAt || 0,
+        liveTab,
+        isLiveOpen,
+        isCurrentTab: Boolean(liveTab && liveTab.isCurrentTab),
+        status: liveTab ? liveTab.status : null,
+      };
+    });
   }
 
   function hydrateUsageStateFromRegistry() {
@@ -2805,6 +2997,8 @@
             updateToggleUI();
           }
         } catch {}
+      } else if (e.key === CONFIG.pinnedSessionsStorageKey) {
+        updateUsageUI(true);
       } else if (e.key === CONFIG.multiAccountStorageKey) {
         // 同步本账号最新数据（若有其他同账号 Tab 刷新了数据）
         const reg = readAccountRegistry();
@@ -6886,6 +7080,17 @@
 
     // 计算渲染签名避免每秒无变化时重建 DOM（防止点击/滚动被打断）
     const nowForTabs = Date.now();
+    const pinnedList = loadPinnedSessions();
+    const pinnedEntries = buildPinnedEntries(pinnedList, accounts, nowForTabs);
+    const pinnedUrlSet = new Set(pinnedList.map((p) => p.url));
+    const pinnedSig = pinnedEntries
+      .map(
+        (entry) =>
+          `${entry.url}:${entry.accountIndex}:${entry.title}:${entry.isLiveOpen ? 1 : 0}:${
+            entry.isCurrentTab ? 1 : 0
+          }:${entry.status ? entry.status.group : 'closed'}`
+      )
+      .join(',');
     const sigParts = accounts.map((acc) => {
       const e5 = evaluateFiveHourBudget(acc);
       const ew = evaluateWeeklyBudget(acc);
@@ -6912,7 +7117,7 @@
         tabsSig,
       ].join('|');
     });
-    const nextSig = `${accountSortMode}::` + sigParts.join(';;');
+    const nextSig = `${accountSortMode}::${pinnedSig}::` + sigParts.join(';;');
 
     if (!forceRender && nextSig === lastAccountRenderSignature) {
       return;
@@ -6920,6 +7125,175 @@
     lastAccountRenderSignature = nextSig;
 
     clearChildren(accountsListEl);
+
+    // 顶部置顶展示所有已钉住会话，方便跨账号一键跳转或重新打开
+    if (pinnedEntries.length > 0) {
+      const pinnedCard = document.createElement('div');
+      Object.assign(pinnedCard.style, {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '3px',
+        padding: '6px 8px',
+        borderRadius: '8px',
+        background: 'rgba(251, 191, 36, 0.06)',
+        border: '1px solid rgba(251, 191, 36, 0.22)',
+        marginBottom: '4px',
+        boxSizing: 'border-box',
+      });
+
+      const pinnedHeader = h(
+        'div',
+        {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          fontSize: '10px',
+          color: '#fbbf24',
+          fontWeight: '600',
+          padding: '0 2px 2px 2px',
+          fontVariantNumeric: 'tabular-nums',
+        },
+        [h('span', null, `已钉住 · ${pinnedEntries.length}`)]
+      );
+      pinnedCard.appendChild(pinnedHeader);
+
+      for (const entry of pinnedEntries) {
+        const dotColor = entry.status ? getStatusDotColor(entry.status.group) : '#71717a';
+        const apText =
+          entry.liveTab && entry.liveTab.autopilotCount > 0
+            ? ` · 续${entry.liveTab.autopilotCount}`
+            : '';
+        const isWarnStatus =
+          entry.status &&
+          (entry.status.group === 'stuck' ||
+            entry.status.group === 'quota' ||
+            entry.status.group === 'limit');
+
+        const unpinBtn = h(
+          'button',
+          {
+            border: 'none',
+            background: 'transparent',
+            color: '#fbbf24',
+            fontSize: '10px',
+            lineHeight: '1',
+            padding: '0 2px',
+            cursor: 'pointer',
+            flexShrink: '0',
+            opacity: '0.92',
+          },
+          '📌',
+          { type: 'button', title: '取消钉住该会话' }
+        );
+        unpinBtn.addEventListener('mouseenter', () => {
+          unpinBtn.style.opacity = '1';
+        });
+        unpinBtn.addEventListener('mouseleave', () => {
+          unpinBtn.style.opacity = '0.92';
+        });
+        unpinBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          unpinSession(entry.url);
+        });
+
+        const jumpLabel = entry.isCurrentTab
+          ? '本页'
+          : entry.isLiveOpen
+          ? isWarnStatus
+            ? `${entry.status.shortLabel} ↗`
+            : '↗'
+          : '打开 ↗';
+
+        const pinnedRow = h(
+          'div',
+          {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '5px',
+            width: '100%',
+            padding: '2px 2px',
+            borderRadius: '4px',
+            cursor: entry.isCurrentTab ? 'default' : 'pointer',
+            boxSizing: 'border-box',
+            transition: 'background 0.14s ease',
+          },
+          [
+            h('span', {
+              width: '6px',
+              height: '6px',
+              borderRadius: '50%',
+              background: dotColor,
+              flexShrink: '0',
+            }),
+            h(
+              'span',
+              {
+                fontSize: '9.5px',
+                color: '#94a3b8',
+                flexShrink: '0',
+                fontVariantNumeric: 'tabular-nums',
+              },
+              `#${entry.accountIndex}`
+            ),
+            h(
+              'span',
+              {
+                flex: '1',
+                fontSize: '10.5px',
+                color: entry.isCurrentTab ? '#fef3c7' : entry.isLiveOpen ? '#e4e4e7' : '#a1a1aa',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              },
+              `${entry.title}${apText}`
+            ),
+            h(
+              'span',
+              {
+                fontSize: '10px',
+                color: isWarnStatus ? '#fcd34d' : '#71717a',
+                flexShrink: '0',
+                whiteSpace: 'nowrap',
+              },
+              jumpLabel
+            ),
+            unpinBtn,
+          ],
+          {
+            title: `[已钉住 · 账号 #${entry.accountIndex}] ${entry.title}${
+              entry.isCurrentTab
+                ? '（当前页）'
+                : entry.isLiveOpen
+                ? '（点击直接切换到该 Tab）'
+                : '（未打开，点击重新打开该对话）'
+            }`,
+          }
+        );
+
+        if (!entry.isCurrentTab) {
+          pinnedRow.addEventListener('mouseenter', () => {
+            pinnedRow.style.background = 'rgba(255, 255, 255, 0.06)';
+          });
+          pinnedRow.addEventListener('mouseleave', () => {
+            pinnedRow.style.background = 'transparent';
+          });
+          pinnedRow.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (entry.isLiveOpen && entry.liveTab && entry.liveTab.tabId) {
+              requestFocusTab(entry.liveTab.tabId);
+            } else {
+              const fallbackUrl = getAppUrl(entry.accountIndex, entry.prefix);
+              const targetUrl = sanitizeGeminiUrl(entry.url, fallbackUrl);
+              window.open(targetUrl, '_blank', 'noopener,noreferrer');
+            }
+          });
+        }
+
+        pinnedCard.appendChild(pinnedRow);
+      }
+
+      accountsListEl.appendChild(pinnedCard);
+    }
 
     for (const acc of accounts) {
       const isCurrent = acc.index === curIdx;
@@ -7088,6 +7462,8 @@
           const isMutedTab = isSleeping || isRetainedClosed;
           const isWarnStatus =
             t.status.group === 'stuck' || t.status.group === 'quota' || t.status.group === 'limit';
+          const tabNormUrl = normalizePinnedSessionUrl(t.url);
+          const isPinnedTab = Boolean(tabNormUrl && pinnedUrlSet.has(tabNormUrl));
 
           const rightNodes = [
             h(
@@ -7141,6 +7517,47 @@
               dismissAccountTab(acc.index, t.tabId);
             });
             rightNodes.push(dismissBtn);
+          }
+
+          if (tabNormUrl) {
+            const pinBtn = h(
+              'button',
+              {
+                border: 'none',
+                background: 'transparent',
+                color: isPinnedTab ? '#fbbf24' : '#71717a',
+                fontSize: '10px',
+                lineHeight: '1',
+                padding: '0 2px',
+                cursor: 'pointer',
+                flexShrink: '0',
+                opacity: isPinnedTab ? '1' : '0.45',
+                transition: 'opacity 0.14s ease, color 0.14s ease',
+              },
+              '📌',
+              {
+                type: 'button',
+                title: isPinnedTab ? '取消钉住该会话' : '钉住该会话（在顶部快捷区显示）',
+              }
+            );
+            pinBtn.addEventListener('mouseenter', () => {
+              pinBtn.style.opacity = '1';
+              pinBtn.style.color = '#fbbf24';
+            });
+            pinBtn.addEventListener('mouseleave', () => {
+              pinBtn.style.opacity = isPinnedTab ? '1' : '0.45';
+              pinBtn.style.color = isPinnedTab ? '#fbbf24' : '#71717a';
+            });
+            pinBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              togglePinSession({
+                url: tabNormUrl,
+                title: t.title || '对话',
+                accountIndex: acc.index,
+                prefix: acc.prefix,
+              });
+            });
+            rightNodes.push(pinBtn);
           }
 
           const actionHint = t.isCurrentTab
@@ -8369,6 +8786,13 @@
       handlePageShow,
       sanitizeGeminiUrl,
       dismissAccountTab,
+      normalizePinnedSessionUrl,
+      loadPinnedSessions,
+      savePinnedSessions,
+      isSessionPinned,
+      togglePinSession,
+      unpinSession,
+      buildPinnedEntries,
       getActiveTabsForAccount,
       summarizeAllTabs,
       classifyTabRecord,
