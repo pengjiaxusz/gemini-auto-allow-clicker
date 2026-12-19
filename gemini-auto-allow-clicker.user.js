@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.30.0
+// @version      2.30.1
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.0';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.1';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -5899,6 +5899,38 @@
     }
   }
 
+  function createPinIcon(isPinned = false) {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const createNode = (tag) =>
+      typeof document.createElementNS === 'function'
+        ? document.createElementNS(svgNs, tag)
+        : document.createElement(tag);
+    const svg = createNode('svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none');
+    if (svg.style) {
+      svg.style.display = 'block';
+      svg.style.pointerEvents = 'none';
+      svg.style.flexShrink = '0';
+    }
+    const pathEl = createNode('path');
+    // 标准斜置图钉轮廓：已钉住时实心填充，未钉住时仅描边
+    pathEl.setAttribute(
+      'd',
+      'M16 3l5 5-1.5 1.5-2-.5L13.5 13l1 4-1.5 1.5-4.2-4.2L4 19l-.7-.7 4.7-4.8-4.2-4.2L5.3 7.8l4 1L13.3 4.8l-.5-2L14.3 1.3z'
+    );
+    pathEl.setAttribute('fill', isPinned ? 'currentColor' : 'none');
+    pathEl.setAttribute('stroke', 'currentColor');
+    pathEl.setAttribute('stroke-width', '1.8');
+    pathEl.setAttribute('stroke-linecap', 'round');
+    pathEl.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(pathEl);
+    return svg;
+  }
+
   function checkAutoResetRefresh() {
     if (usageState.loading) return;
     const now = Date.now();
@@ -7488,26 +7520,41 @@
         const unpinBtn = h(
           'button',
           {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: '18px',
+            height: '18px',
             border: 'none',
+            borderRadius: '4px',
             background: 'transparent',
             color: '#fbbf24',
-            fontSize: '10px',
-            lineHeight: '1',
-            padding: '0 2px',
+            padding: '0',
             cursor: 'pointer',
             flexShrink: '0',
             opacity: '0.92',
+            position: 'relative',
+            zIndex: '1',
+            transition: 'opacity 0.14s ease, background 0.14s ease',
           },
-          '📌',
-          { type: 'button', title: '取消钉住该会话' }
+          createPinIcon(true),
+          { type: 'button', title: '取消钉住该会话', 'aria-label': '取消钉住该会话', 'data-pin-action': 'unpin' }
         );
         unpinBtn.addEventListener('mouseenter', () => {
           unpinBtn.style.opacity = '1';
+          unpinBtn.style.background = 'rgba(251, 191, 36, 0.16)';
         });
         unpinBtn.addEventListener('mouseleave', () => {
           unpinBtn.style.opacity = '0.92';
+          unpinBtn.style.background = 'transparent';
         });
+        const stopPinBubble = (e) => {
+          e.stopPropagation();
+        };
+        unpinBtn.addEventListener('mousedown', stopPinBubble);
+        unpinBtn.addEventListener('pointerdown', stopPinBubble);
         unpinBtn.addEventListener('click', (e) => {
+          e.preventDefault();
           e.stopPropagation();
           unpinSession(entry.url);
         });
@@ -7516,9 +7563,9 @@
           ? '本页'
           : entry.isLiveOpen
           ? isWarnStatus
-            ? `${entry.status.shortLabel} ↗`
-            : '↗'
-          : '打开 ↗';
+            ? entry.status.shortLabel
+            : ''
+          : '打开';
 
         const pinnedRow = h(
           'div',
@@ -7563,16 +7610,18 @@
               },
               `${entry.title}${apText}`
             ),
-            h(
-              'span',
-              {
-                fontSize: '10px',
-                color: isWarnStatus ? '#fcd34d' : '#71717a',
-                flexShrink: '0',
-                whiteSpace: 'nowrap',
-              },
-              jumpLabel
-            ),
+            jumpLabel
+              ? h(
+                  'span',
+                  {
+                    fontSize: '10px',
+                    color: isWarnStatus ? '#fcd34d' : '#71717a',
+                    flexShrink: '0',
+                    whiteSpace: 'nowrap',
+                  },
+                  jumpLabel
+                )
+              : null,
             unpinBtn,
           ],
           {
@@ -7781,30 +7830,34 @@
           const tabNormUrl = normalizePinnedSessionUrl(t.url);
           const isPinnedTab = Boolean(tabNormUrl && pinnedUrlSet.has(tabNormUrl));
 
-          const rightNodes = [
-            h(
-              'span',
-              {
-                fontSize: '10px',
-                color: isWarnStatus ? '#fcd34d' : isSleeping ? '#a5b4fc' : '#71717a',
-                flexShrink: '0',
-                whiteSpace: 'nowrap',
-              },
-              t.isCurrentTab
-                ? '本页'
-                : isRetainedClosed
-                ? t.status.lastKnownLabel && t.status.lastKnownLabel !== '运行中'
-                  ? `已关留存·${t.status.lastKnownLabel} ↗`
-                  : '已关留存 ↗'
-                : isSleeping
-                ? t.status.lastKnownLabel && t.status.lastKnownLabel !== '运行中'
-                  ? `已节能·${t.status.lastKnownLabel} ↗`
-                  : '已节能 ↗'
-                : isWarnStatus
-                ? `${t.status.shortLabel} ↗`
-                : '↗'
-            ),
-          ];
+          const tabStatusLabel = t.isCurrentTab
+            ? '本页'
+            : isRetainedClosed
+            ? t.status.lastKnownLabel && t.status.lastKnownLabel !== '运行中'
+              ? `已关留存·${t.status.lastKnownLabel}`
+              : '已关留存'
+            : isSleeping
+            ? t.status.lastKnownLabel && t.status.lastKnownLabel !== '运行中'
+              ? `已节能·${t.status.lastKnownLabel}`
+              : '已节能'
+            : isWarnStatus
+            ? t.status.shortLabel
+            : '';
+
+          const rightNodes = tabStatusLabel
+            ? [
+                h(
+                  'span',
+                  {
+                    fontSize: '10px',
+                    color: isWarnStatus ? '#fcd34d' : isSleeping ? '#a5b4fc' : '#71717a',
+                    flexShrink: '0',
+                    whiteSpace: 'nowrap',
+                  },
+                  tabStatusLabel
+                ),
+              ]
+            : [];
 
           if (isMutedTab && !t.isCurrentTab) {
             const dismissBtn = h(
@@ -7839,32 +7892,48 @@
             const pinBtn = h(
               'button',
               {
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '18px',
+                height: '18px',
                 border: 'none',
+                borderRadius: '4px',
                 background: 'transparent',
                 color: isPinnedTab ? '#fbbf24' : '#71717a',
-                fontSize: '10px',
-                lineHeight: '1',
-                padding: '0 2px',
+                padding: '0',
                 cursor: 'pointer',
                 flexShrink: '0',
-                opacity: isPinnedTab ? '1' : '0.45',
-                transition: 'opacity 0.14s ease, color 0.14s ease',
+                opacity: isPinnedTab ? '1' : '0.5',
+                position: 'relative',
+                zIndex: '1',
+                transition: 'opacity 0.14s ease, color 0.14s ease, background 0.14s ease',
               },
-              '📌',
+              createPinIcon(isPinnedTab),
               {
                 type: 'button',
                 title: isPinnedTab ? '取消钉住该会话' : '钉住该会话（在顶部快捷区显示）',
+                'aria-label': isPinnedTab ? '取消钉住该会话' : '钉住该会话',
+                'data-pin-action': isPinnedTab ? 'unpin' : 'pin',
               }
             );
             pinBtn.addEventListener('mouseenter', () => {
               pinBtn.style.opacity = '1';
               pinBtn.style.color = '#fbbf24';
+              pinBtn.style.background = 'rgba(251, 191, 36, 0.12)';
             });
             pinBtn.addEventListener('mouseleave', () => {
-              pinBtn.style.opacity = isPinnedTab ? '1' : '0.45';
+              pinBtn.style.opacity = isPinnedTab ? '1' : '0.5';
               pinBtn.style.color = isPinnedTab ? '#fbbf24' : '#71717a';
+              pinBtn.style.background = 'transparent';
             });
+            const stopTabPinBubble = (e) => {
+              e.stopPropagation();
+            };
+            pinBtn.addEventListener('mousedown', stopTabPinBubble);
+            pinBtn.addEventListener('pointerdown', stopTabPinBubble);
             pinBtn.addEventListener('click', (e) => {
+              e.preventDefault();
               e.stopPropagation();
               togglePinSession({
                 url: tabNormUrl,
