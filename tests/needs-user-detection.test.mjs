@@ -50,7 +50,7 @@ const {
   CONVERSATION_MARKERS,
 } = sandbox.exports;
 
-test('显式待人工哨兵支持中英文且不会误判为 autopilot 对话', () => {
+test('显式待人工、已完成与等待子任务哨兵支持中英文且不会误判为 autopilot 对话', () => {
   const zhBare = parseLastLineSentinel('已完成方案梳理\n【待人工】');
   assert.equal(zhBare?.type, 'needs_user');
   assert.equal(zhBare?.heuristic, false);
@@ -65,30 +65,46 @@ test('显式待人工哨兵支持中英文且不会误判为 autopilot 对话', 
   assert.equal(enReason?.reason, 'wayfinder route choice');
   assert.equal(enReason?.heuristic, false);
 
+  const turnDoneBare = parseLastLineSentinel('已交付交接摘要\n【已完成】');
+  assert.equal(turnDoneBare?.type, 'turn_done');
+  assert.equal(turnDoneBare?.heuristic, false);
+
+  const turnDoneReason = parseLastLineSentinel('修复已合入 main\n【已完成：全局状态协议已上线】');
+  assert.equal(turnDoneReason?.type, 'turn_done');
+  assert.equal(turnDoneReason?.reason, '全局状态协议已上线');
+  assert.equal(turnDoneReason?.heuristic, false);
+
+  const turnDoneEn = parseLastLineSentinel('All set.\n【turn-done: summary ready】');
+  assert.equal(turnDoneEn?.type, 'turn_done');
+  assert.equal(turnDoneEn?.reason, 'summary ready');
+
+  const subagentZh = parseLastLineSentinel('已派发后台任务\n【等待子任务：devbox 回归测试运行中】');
+  assert.equal(subagentZh?.type, 'waiting_subagent');
+  assert.equal(subagentZh?.reason, 'devbox 回归测试运行中');
+  assert.equal(subagentZh?.heuristic, false);
+
+  const subagentEn = parseLastLineSentinel('Waiting for workers.\n【waiting-subagent: running CI】');
+  assert.equal(subagentEn?.type, 'waiting_subagent');
+  assert.equal(subagentEn?.reason, 'running CI');
+
   assert.equal(CONVERSATION_MARKERS.test('【待人工：方案待拍板】'), false);
   assert.equal(CONVERSATION_MARKERS.test('【needs-user: confirm】'), false);
+  assert.equal(CONVERSATION_MARKERS.test('【已完成：已收尾】'), false);
+  assert.equal(CONVERSATION_MARKERS.test('【turn-done: ok】'), false);
+  assert.equal(CONVERSATION_MARKERS.test('【等待子任务：构建中】'), false);
+  assert.equal(CONVERSATION_MARKERS.test('【waiting-subagent: build】'), false);
 });
 
-test('非托管对话缺失显式哨兵时，启发式兜底能识别结尾问句或协作提示', () => {
-  const qRes = parseLastLineSentinel('以上是两个备选方案。\n你更倾向于使用哪一个方案？', false);
-  assert.equal(qRes?.type, 'needs_user');
-  assert.equal(qRes?.heuristic, true);
-
-  const promptRes = parseLastLineSentinel('已整理好迁移清单，请确认后再执行后续步骤。', false);
-  assert.equal(promptRes?.type, 'needs_user');
-  assert.equal(promptRes?.heuristic, true);
-
-  const qListRes = parseLastLineSentinel('如果你想先继续刚才的设置，直接回复 Q1–Q5 就行。', false);
-  assert.equal(qListRes?.type, 'needs_user');
-  assert.equal(qListRes?.heuristic, true);
-
-  // 活跃 autopilot 对话不应被普通问句启发式误判成 needs_user
-  const autopilotRes = parseLastLineSentinel('已整理好迁移清单，你觉得这样可以吗？', true);
-  assert.equal(autopilotRes, null);
+test('非托管对话不再依赖关键词或结尾问句正则猜测待人工状态', () => {
+  assert.equal(parseLastLineSentinel('以上是两个备选方案。\n你更倾向于使用哪一个方案？', false), null);
+  assert.equal(parseLastLineSentinel('已整理好迁移清单，请确认后再执行后续步骤。', false), null);
+  assert.equal(parseLastLineSentinel('如果你想先继续刚才的设置，直接回复 Q1–Q5 就行。', false), null);
+  assert.equal(parseLastLineSentinel('已整理好迁移清单，你觉得这样可以吗？', true), null);
+  assert.equal(source.includes('NEEDS_USER_HEURISTIC_PATTERNS'), false);
 });
 
-test('classifyTabRecord 与圆点配色正确区分 needs_user 橙色状态', () => {
-  const tab = {
+test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、waiting_subagent 与 turn_stopped', () => {
+  const needsUserTab = {
     isChat: true,
     enabled: true,
     autopilotEnabled: true,
@@ -96,13 +112,58 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user 橙色状态', ()
     autopilotReason: 'wayfinder 路线待选择',
     path: '/app/abc123',
   };
-  const cls = classifyTabRecord(tab);
-  assert.equal(cls.group, 'needs_user');
-  assert.equal(cls.shortLabel, '待你处理');
-  assert.equal(getLastKnownConversationStatus(tab), '待你处理');
+  const needsUserCls = classifyTabRecord(needsUserTab);
+  assert.equal(needsUserCls.group, 'needs_user');
+  assert.equal(needsUserCls.shortLabel, '待你处理');
+  assert.equal(getLastKnownConversationStatus(needsUserTab), '待你处理');
   assert.equal(getStatusDotColor('needs_user'), '#fb923c');
+
+  const turnDoneTab = {
+    isChat: true,
+    enabled: true,
+    autopilotEnabled: false,
+    autopilotStatus: 'turn_done',
+    autopilotReason: '已收尾',
+    path: '/app/done123',
+  };
+  const turnDoneCls = classifyTabRecord(turnDoneTab);
+  assert.equal(turnDoneCls.group, 'done');
+  assert.equal(turnDoneCls.shortLabel, '已完成');
+  assert.equal(getLastKnownConversationStatus(turnDoneTab), '已完成');
+  assert.equal(getStatusDotColor('done'), '#60a5fa');
+
+  const waitingTab = {
+    isChat: true,
+    enabled: true,
+    autopilotEnabled: false,
+    autopilotStatus: 'waiting_subagent',
+    autopilotReason: '子进程运行中',
+    path: '/app/sub123',
+  };
+  const waitingCls = classifyTabRecord(waitingTab);
+  assert.equal(waitingCls.group, 'waiting_subagent');
+  assert.equal(waitingCls.shortLabel, '等子任务');
+  assert.equal(getLastKnownConversationStatus(waitingTab), '等子任务');
+  assert.equal(getStatusDotColor('waiting_subagent'), '#38bdf8');
+
+  const stoppedTab = {
+    isChat: true,
+    enabled: true,
+    autopilotEnabled: false,
+    autopilotStatus: 'turn_stopped',
+    path: '/app/stop123',
+  };
+  const stoppedCls = classifyTabRecord(stoppedTab);
+  assert.equal(stoppedCls.group, 'turn_stopped');
+  assert.equal(stoppedCls.shortLabel, '本轮结束');
+  assert.equal(getLastKnownConversationStatus(stoppedTab), '本轮结束');
+  assert.equal(getStatusDotColor('turn_stopped'), '#94a3b8');
+
   assert.notEqual(getStatusDotColor('needs_user'), getStatusDotColor('running'));
   assert.notEqual(getStatusDotColor('needs_user'), getStatusDotColor('done'));
+  assert.notEqual(getStatusDotColor('waiting_subagent'), getStatusDotColor('done'));
+  assert.notEqual(getStatusDotColor('turn_stopped'), getStatusDotColor('done'));
+  assert.notEqual(getStatusDotColor('turn_stopped'), getStatusDotColor('running'));
 });
 
 test('自动续跑稳定性与发送延迟已收紧', () => {
