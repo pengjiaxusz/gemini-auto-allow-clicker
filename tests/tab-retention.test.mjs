@@ -1084,3 +1084,45 @@ test('场景 5A：新对话与非对话页存活、锁波动与冻结挂起时�
     '新对话页真正关闭时应立即清理，不进入已关留存'
   );
 });
+
+test('场景 5B：旧版标签页周期清空主注册表中的非对话页时，独立快照仍能稳定恢复显示，且转正或关闭时立即清理', () => {
+  const env = createBrowserSandbox({ pathname: '/u/8/app', tabId: 'tab-u8-new' });
+  const { api, localStorage } = env;
+  const now = env.getNow();
+
+  // 1) 新对话页上线写入主注册表与独立快照
+  api.upsertCurrentTabHeartbeat(false);
+  let tabs = api.getActiveTabsForAccount(api.readAccountRegistry().accounts['8'], now);
+  assert.equal(tabs.length, 1);
+  assert.equal(tabs[0].status.shortLabel, '新对话');
+
+  // 2) 模拟未刷新的旧版 2.29.0 标签页直接从主注册表抹除所有非对话页
+  const rawMain = JSON.parse(localStorage.getItem(api.CONFIG.multiAccountStorageKey));
+  delete rawMain.accounts['8'].tabs['tab-u8-new'];
+  localStorage.setItem(api.CONFIG.multiAccountStorageKey, JSON.stringify(rawMain));
+
+  // 读取时应自动从独立快照恢复，新对话页绝不闪现后消失
+  const recoveredTabs = api.getActiveTabsForAccount(api.readAccountRegistry().accounts['8'], now);
+  assert.equal(recoveredTabs.length, 1, '主注册表被旧版清空后仍应恢复显示新对话页');
+  assert.equal(recoveredTabs[0].tabId, 'tab-u8-new');
+  assert.equal(recoveredTabs[0].status.shortLabel, '新对话');
+
+  // 3) 新对话发送消息转为正式对话后，独立快照应自动移除且不重复展示
+  env.setLocation('/u/8/app/conv-888', '新任务');
+  api.upsertCurrentTabHeartbeat(false);
+  const overlayAfterPromote = JSON.parse(localStorage.getItem(api.CONFIG.nonChatTabsStorageKey));
+  assert.equal(overlayAfterPromote.accounts['8'], undefined, '转为正式对话后应清理独立快照');
+  const promotedTabs = api.getActiveTabsForAccount(api.readAccountRegistry().accounts['8'], now);
+  assert.equal(promotedTabs.length, 1);
+  assert.equal(promotedTabs[0].path, '/u/8/app/conv-888');
+
+  // 4) 另一个新对话页真正主动关闭时，主注册表与独立快照都应立即移除
+  env.setLocation('/u/8/app', '新对话');
+  api.upsertCurrentTabHeartbeat(false);
+  assert.ok(JSON.parse(localStorage.getItem(api.CONFIG.nonChatTabsStorageKey)).accounts['8']['tab-u8-new']);
+  api.upsertCurrentTabHeartbeat(true);
+  const overlayAfterClose = JSON.parse(localStorage.getItem(api.CONFIG.nonChatTabsStorageKey));
+  assert.equal(overlayAfterClose.accounts['8'], undefined, '主动关闭后独立快照应立即清理');
+  const rawAfterClose = JSON.parse(localStorage.getItem(api.CONFIG.multiAccountStorageKey));
+  assert.equal(rawAfterClose.accounts['8'].tabs['tab-u8-new'], undefined, '主动关闭后主注册表应立即清理');
+});
