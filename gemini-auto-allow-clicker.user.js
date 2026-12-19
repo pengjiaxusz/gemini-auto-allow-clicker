@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.29.1
+// @version      2.29.2
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.1';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.2';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -1420,10 +1420,7 @@
   function shouldPruneNonStartedTab(tab) {
     if (!tab || typeof tab !== 'object' || isStartedConversationTab(tab)) return false;
     return Boolean(
-      tab.sleeping ||
-        typeof tab.sleepingAt === 'number' ||
-        typeof tab.frozenAt === 'number' ||
-        tab.retainedClosed ||
+      tab.retainedClosed ||
         typeof tab.retainedClosedAt === 'number' ||
         typeof tab.closedAt === 'number'
     );
@@ -1562,7 +1559,7 @@
       }
       const tabs = acc.tabs && typeof acc.tabs === 'object' ? acc.tabs : {};
 
-      // 先清理损坏条目、旧版本遗留的 offline 标记以及已进入关闭/节能的非对话页（存活期保留显示）
+      // 先清理损坏条目、旧版本遗留的 offline 标记以及已确认关闭的非对话页（存活/挂起期保留显示）
       for (const tid of Object.keys(tabs)) {
         const t = tabs[tid];
         if (!t || typeof t !== 'object' || t.offline || shouldPruneNonStartedTab(t)) {
@@ -2018,14 +2015,6 @@
     const acc = reg.accounts?.[key];
     if (!acc || typeof acc !== 'object') return;
     if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
-    if (!isChatPage()) {
-      if (acc.tabs[TAB_ID]) {
-        delete acc.tabs[TAB_ID];
-        lastTabSnapshotSig = '';
-        writeAccountRegistry(reg);
-      }
-      return;
-    }
     const existing = acc.tabs[TAB_ID] || buildCurrentTabSnapshot(now);
     existing.frozenAt = now;
     existing.sleeping = true;
@@ -2622,28 +2611,37 @@
             changed = true;
           }
         } else {
-          // 锁已释放但未触发关闭事件：非对话页视作关闭直接清理，进行中对话保留为节能态
-          if (!t.sleeping) {
+          // 锁已释放但未触发关闭事件：非对话页在心跳仍新鲜期间绝不误判为关闭
+          const hasFreshHeartbeat =
+            typeof t.lastHeartbeatAt === 'number' &&
+            now - t.lastHeartbeatAt <= CONFIG.tabHeartbeatStaleMs;
+          if (!isStartedConversationTab(t)) {
+            if (hasFreshHeartbeat) {
+              missingLockFirstSeenAt.delete(tid);
+              continue;
+            }
             const firstMissing = missingLockFirstSeenAt.get(tid) || now;
             if (!missingLockFirstSeenAt.has(tid)) {
               missingLockFirstSeenAt.set(tid, firstMissing);
             }
             if (now - firstMissing >= CONFIG.closedTabGraceMs) {
               missingLockFirstSeenAt.delete(tid);
-              if (!isStartedConversationTab(t)) {
-                delete tabs[tid];
-              } else {
-                t.sleeping = true;
-                if (typeof t.sleepingAt !== 'number') {
-                  t.sleepingAt = now;
-                }
+              delete tabs[tid];
+              changed = true;
+            }
+          } else if (!t.sleeping) {
+            const firstMissing = missingLockFirstSeenAt.get(tid) || now;
+            if (!missingLockFirstSeenAt.has(tid)) {
+              missingLockFirstSeenAt.set(tid, firstMissing);
+            }
+            if (now - firstMissing >= CONFIG.closedTabGraceMs) {
+              missingLockFirstSeenAt.delete(tid);
+              t.sleeping = true;
+              if (typeof t.sleepingAt !== 'number') {
+                t.sleepingAt = now;
               }
               changed = true;
             }
-          } else if (!isStartedConversationTab(t)) {
-            missingLockFirstSeenAt.delete(tid);
-            delete tabs[tid];
-            changed = true;
           }
         }
       }

@@ -972,14 +972,14 @@ test('场景 4D：仅剩 1 个 sleeping Tab 且同时超过 sleepingTabStaleMs �
   assert.equal(api.readAccountRegistry().accounts['9'], undefined);
 });
 
-test('场景 5A：新对话与非对话页存活时必须保留显示，仅在心跳超时、锁丢失、冻结或关闭时视作关闭清理', async () => {
+test('场景 5A：新对话与非对话页存活、锁波动与冻结挂起时均保留显示，仅在明确关闭或心跳超时失联时清理', async () => {
   const env = createBrowserSandbox({ pathname: '/u/0/app/host', tabId: 'tab-host' });
   const { api } = env;
   const t0 = env.getNow();
   const staleMs = api.CONFIG.tabHeartbeatStaleMs;
   const graceMs = api.CONFIG.closedTabGraceMs;
 
-  // 1) 存活的新对话页与非对话页必须正常显示，不被提前清理
+  // 1) 存活的新对话页与非对话页必须正常显示，心跳超时的失联新对话页才直接清理
   const reg = {
     accounts: {
       0: buildAccountRecord(0, t0, {
@@ -1034,32 +1034,53 @@ test('场景 5A：新对话与非对话页存活时必须保留显示，仅在�
   assert.equal(acc1Map['tab-new-stale'], undefined, '心跳超时的新对话页应视作关闭直接清理');
   assert.equal(acc1Map['tab-conv-stale']?.status.group, 'sleeping', '心跳超时的进行中对话应保留为已节能');
 
-  // 2) Web Locks 对账：持锁的新对话页继续保留；丢锁超过宽限期的非对话页直接清理
+  // 2) Web Locks 对账：非对话页即使锁暂时不可见，只要心跳仍新鲜就不得被误删
   env.holdTabLock('tab-new-live');
   await api.reconcileLiveTabsWithLocks(true);
   env.advanceMs(graceMs + 10);
   await api.reconcileLiveTabsWithLocks(true);
 
-  const afterLock = api.readAccountRegistry();
-  assert.ok(afterLock.accounts['1'].tabs['tab-new-live'], '仍持有 Web Lock 的新对话页必须保留');
-  assert.equal(afterLock.accounts['1'].tabs['tab-usage-live'], undefined, '锁丢失超宽限期的非对话页必须直接清理');
+  const afterFreshLockMiss = api.readAccountRegistry();
+  assert.ok(afterFreshLockMiss.accounts['1'].tabs['tab-new-live'], '仍持有 Web Lock 的新对话页必须保留');
+  assert.ok(
+    afterFreshLockMiss.accounts['1'].tabs['tab-usage-live'],
+    '心跳仍新鲜的非对话页即使锁暂时不可见也不得误判关闭'
+  );
 
-  // 3) 新对话页自身触发 freeze / closing 时直接清理，不保留为 sleeping 或 retainedClosed
+  // 推进到心跳超时后再次丢锁对账：此时确认失联才清理
+  env.advanceMs(staleMs + 100);
+  await api.reconcileLiveTabsWithLocks(true);
+  env.advanceMs(graceMs + 10);
+  await api.reconcileLiveTabsWithLocks(true);
+
+  const afterStaleLockMiss = api.readAccountRegistry();
+  assert.equal(
+    afterStaleLockMiss.accounts['1'].tabs['tab-usage-live'],
+    undefined,
+    '心跳超时且锁丢失的非对话页确认失联后必须清理'
+  );
+
+  // 3) 新对话页触发 freeze/bfcache 挂起时仍留在标签栏，保留显示；仅在真正关闭时立即清理
   const newChatEnv = createBrowserSandbox({ pathname: '/u/3/app', tabId: 'tab-u3-new' });
   newChatEnv.api.upsertCurrentTabHeartbeat(false);
   assert.ok(newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'], '打开新对话页应写入存活快照');
   newChatEnv.api.upsertCurrentTabFrozen();
-  assert.equal(
-    newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'],
-    undefined,
-    '新对话页进入冻结/节能时应直接清理'
-  );
+  const frozenTab = newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'];
+  assert.ok(frozenTab, '新对话页进入冻结/bfcache 挂起时仍打开在标签栏，不得误删');
+  assert.equal(newChatEnv.api.classifyTabRecord(frozenTab).group, 'sleeping', '冻结挂起的新对话页应展示为已节能');
+
   newChatEnv.api.upsertCurrentTabHeartbeat(false);
-  assert.ok(newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'], '重新活跃后应恢复快照');
+  assert.equal(
+    newChatEnv.api.classifyTabRecord(
+      newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new']
+    ).shortLabel,
+    '新对话',
+    '恢复活跃后应回到新对话状态'
+  );
   newChatEnv.api.upsertCurrentTabHeartbeat(true);
   assert.equal(
     newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'],
     undefined,
-    '新对话页关闭时应直接清理，不进入已关留存'
+    '新对话页真正关闭时应立即清理，不进入已关留存'
   );
 });
