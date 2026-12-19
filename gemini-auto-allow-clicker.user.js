@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.30.3
+// @version      2.30.4
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.3';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.4';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -871,6 +871,7 @@
   let lastObservedModelMsgSig = '';
   let lastObservedModelMsgChangedAt = 0;
   let lastTurnSawGenerating = false;
+  let waitingSubagentSource = '';
 
   let clickCount = 0;
   let dismissedDialogCount = 0;
@@ -3298,6 +3299,113 @@
     return false;
   }
 
+  const NATIVE_SUBAGENT_RUNNING_PATTERNS = [
+    /^(\d+)\s*[个個]\s*(?:子智能[体體]|子智慧體|子代理程式|子代理|子任[务務])\s*(?:正在[运運]行|正在[执執]行|[运運]行中|[执執]行中)$/i,
+    /^(?:子智能[体體]|子智慧體|子代理程式|子代理|子任[务務])\s*(?:正在[运運]行|正在[执執]行|[运運]行中|[执執]行中)$/i,
+    /^(\d+)\s+sub[- ]?agents?\s+(?:(?:is|are)\s+)?running$/i,
+    /^sub[- ]?agents?\s+(?:(?:is|are)\s+)?running$/i,
+  ];
+
+  function normalizeSubagentIndicatorText(raw) {
+    return String(raw || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function matchNativeSubagentRunningText(raw) {
+    const text = normalizeSubagentIndicatorText(raw);
+    if (!text || text.length > 48) return null;
+    for (const re of NATIVE_SUBAGENT_RUNNING_PATTERNS) {
+      const m = text.match(re);
+      if (m) {
+        const countNum = m[1] ? Number(m[1]) : 0;
+        return {
+          text,
+          count: Number.isFinite(countNum) && countNum > 0 ? countNum : null,
+        };
+      }
+    }
+    return null;
+  }
+
+  function getLatestVisibleModelTurnContainer() {
+    const turnSelectors = [
+      'model-response',
+      '[data-test-id="model-response"]',
+      '[data-message-author-role="model"]',
+    ];
+    for (const turnSel of turnSelectors) {
+      let latest = null;
+      for (const root of activeRoots) {
+        if (!root || typeof root.querySelectorAll !== 'function') continue;
+        const nodes = root.querySelectorAll(turnSel);
+        for (const el of nodes) {
+          if (!isElementVisibleForResponse(el)) continue;
+          if (el.closest?.(`[${UI_ATTR}]`)) continue;
+          if (el.closest?.('user-query, [data-message-author-role="user"]')) continue;
+          if (isThoughtElement(el)) continue;
+          latest = el;
+        }
+      }
+      if (latest) return latest;
+    }
+    return null;
+  }
+
+  function isIgnoredSubagentCandidate(el, latestTurn) {
+    if (!el || !isElementVisibleForResponse(el)) return true;
+    if (el.closest?.(`[${UI_ATTR}]`)) return true;
+    if (el.closest?.('user-query, [data-message-author-role="user"]')) return true;
+    if (isThoughtElement(el)) return true;
+    // 排除正文 markdown 段落，避免模型回复正文提及“1 个子智能体正在运行”时误报
+    if (el.closest?.('.markdown')) return true;
+    if (latestTurn && typeof el.closest === 'function') {
+      const parentTurn = el.closest('model-response, [data-test-id="model-response"], [data-message-author-role="model"]');
+      if (parentTurn && parentTurn !== latestTurn) return true;
+    }
+    return false;
+  }
+
+  function detectActiveSubagentIndicator() {
+    const latestTurn = getLatestVisibleModelTurnContainer();
+    const candidates = [];
+
+    // 1. 扫描最新回复容器内非 markdown 正文的可见状态节点（如底部“1 个子智能体正在运行”）
+    if (latestTurn && typeof latestTurn.querySelectorAll === 'function') {
+      const nodes = latestTurn.querySelectorAll('span, div, p, button, [role="status"], [aria-live]');
+      for (const el of nodes) {
+        if (isIgnoredSubagentCandidate(el, latestTurn)) continue;
+        candidates.push(el);
+      }
+    }
+
+    // 2. 兜底：若原生指示器渲染在 model-response 外层（如输入框上方状态栏）
+    const globalSelectors = '[class*="subagent" i], [data-test-id*="subagent" i], [role="status"], [aria-live]';
+    for (const root of activeRoots) {
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      const nodes = root.querySelectorAll(globalSelectors);
+      for (const el of nodes) {
+        if (isIgnoredSubagentCandidate(el, latestTurn)) continue;
+        candidates.push(el);
+      }
+    }
+
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const el = candidates[i];
+      const matched = matchNativeSubagentRunningText(extractReadableNodeText(el));
+      if (matched) {
+        return {
+          type: 'waiting_subagent',
+          source: 'native',
+          count: matched.count,
+          reason: matched.text,
+        };
+      }
+    }
+    return null;
+  }
+
   function getUserTurnCount() {
     let count = 0;
     for (const root of activeRoots) {
@@ -4027,6 +4135,7 @@
     autopilotSameFpCount = 0;
     autopilotStatus = 'idle';
     autopilotReason = '';
+    waitingSubagentSource = '';
     autopilotSendRetryCooldownUntil = 0;
     stuckComposerTextValue = '';
     stuckComposerTextFirstSeenAt = 0;
@@ -4057,6 +4166,7 @@
         const prevStatus = autopilotStatus;
         autopilotStatus = 'idle';
         autopilotReason = '';
+        waitingSubagentSource = '';
         if (prevStatus === 'done') {
           autopilotCount = 0;
           autopilotLastFp = '';
@@ -4085,6 +4195,37 @@
 
     if (autopilotEnabled && now < autopilotSendRetryCooldownUntil) {
       return;
+    }
+
+    // 优先检测 Gemini 原生子智能体运行指示器（如“1 个子智能体正在运行”），无需依赖文本哨兵
+    const activeSubagent = detectActiveSubagentIndicator();
+    if (activeSubagent) {
+      const nextReason = activeSubagent.reason || '后台子任务仍在运行';
+      lastTurnSawGenerating = false;
+      waitingSubagentSource = 'native';
+      if (autopilotStatus !== 'waiting_subagent' || autopilotReason !== nextReason) {
+        cancelPendingAutopilot('检测到原生子智能体运行中');
+        autopilotStatus = 'waiting_subagent';
+        autopilotReason = nextReason;
+        persistTabState();
+        syncCurrentTabStatusIfChanged();
+        updateAutopilotUI();
+        updateCollapsedPillUI();
+        log(`检测到原生子智能体运行中：${nextReason}`);
+      }
+      return;
+    }
+
+    // 若先前仅因原生 DOM 指示器进入等待态且指示器已消失，解除等待态以便继续评估最新回复状态
+    if (autopilotStatus === 'waiting_subagent' && waitingSubagentSource === 'native') {
+      autopilotStatus = 'idle';
+      autopilotReason = '';
+      waitingSubagentSource = '';
+      persistTabState();
+      syncCurrentTabStatusIfChanged();
+      updateAutopilotUI();
+      updateCollapsedPillUI();
+      log('原生子智能体运行指示器已消失，恢复常规状态评估');
     }
 
     const latest = findLatestModelResponse();
@@ -4168,6 +4309,7 @@
       }
       cancelPendingAutopilot('检测到后台子任务运行中');
       rememberHandledSentinelKey(sentinelKey);
+      waitingSubagentSource = 'sentinel';
       autopilotStatus = 'waiting_subagent';
       autopilotReason = nextReason;
       persistTabState();
