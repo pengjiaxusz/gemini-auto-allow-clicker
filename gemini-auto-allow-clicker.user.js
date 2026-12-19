@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.29.2
+// @version      2.29.3
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.2';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.3';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -459,6 +459,7 @@
 
     // ===== 多账号额度汇总与跨 Tab 同步 =====
     multiAccountStorageKey: '__GEMINI_AUTO_ALLOW_ACCOUNTS_V1__',
+    nonChatTabsStorageKey: '__GEMINI_AUTO_ALLOW_NONCHAT_TABS_V1__',
     pinnedSessionsStorageKey: '__GEMINI_AUTO_ALLOW_PINNED_SESSIONS_V1__',
     tabFocusStorageKey: '__GEMINI_AUTO_ALLOW_FOCUS_TAB_V1__',
     tabIdSessionKey: '__GEMINI_AUTO_ALLOW_TAB_ID_V1__',
@@ -1112,6 +1113,135 @@
     return null;
   }
 
+  function readNonChatTabsOverlay() {
+    let lsData = null;
+    try {
+      const raw = localStorage.getItem(CONFIG.nonChatTabsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.accounts && typeof parsed.accounts === 'object') {
+          lsData = parsed;
+        }
+      }
+    } catch {}
+    let gmData = null;
+    try {
+      const gmRaw = readGmStorageRaw(CONFIG.nonChatTabsStorageKey);
+      if (gmRaw) {
+        const parsed = JSON.parse(gmRaw);
+        if (parsed && typeof parsed === 'object' && parsed.accounts && typeof parsed.accounts === 'object') {
+          gmData = parsed;
+        }
+      }
+    } catch {}
+    if (!lsData && gmData) return gmData;
+    if (lsData && gmData) {
+      return (Number(gmData.savedAt) || 0) > (Number(lsData.savedAt) || 0) ? gmData : lsData;
+    }
+    return lsData || { accounts: {} };
+  }
+
+  function writeNonChatTabsOverlay(overlay) {
+    if (!overlay || typeof overlay !== 'object') return;
+    const payload = {
+      accounts: overlay.accounts && typeof overlay.accounts === 'object' ? overlay.accounts : {},
+      savedAt: Date.now(),
+    };
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(payload);
+    } catch {
+      return;
+    }
+    try {
+      localStorage.setItem(CONFIG.nonChatTabsStorageKey, serialized);
+    } catch {}
+    writeGmStorageRaw(CONFIG.nonChatTabsStorageKey, serialized);
+  }
+
+  function upsertNonChatTabOverlay(accountKey, tabId, snapOrNull) {
+    if (!accountKey || !tabId) return;
+    const overlay = readNonChatTabsOverlay();
+    if (!overlay.accounts || typeof overlay.accounts !== 'object') {
+      overlay.accounts = {};
+    }
+    if (snapOrNull && typeof snapOrNull === 'object') {
+      if (!overlay.accounts[accountKey] || typeof overlay.accounts[accountKey] !== 'object') {
+        overlay.accounts[accountKey] = {};
+      }
+      overlay.accounts[accountKey][tabId] = snapOrNull;
+      writeNonChatTabsOverlay(overlay);
+      return;
+    }
+    if (overlay.accounts[accountKey] && overlay.accounts[accountKey][tabId]) {
+      delete overlay.accounts[accountKey][tabId];
+      if (Object.keys(overlay.accounts[accountKey]).length === 0) {
+        delete overlay.accounts[accountKey];
+      }
+      writeNonChatTabsOverlay(overlay);
+    }
+  }
+
+  function mergeNonChatTabsOverlayIntoRegistry(reg, now = Date.now()) {
+    if (!reg || !reg.accounts || typeof reg.accounts !== 'object') return reg;
+    const overlay = readNonChatTabsOverlay();
+    const oAccounts = overlay.accounts;
+    if (!oAccounts || typeof oAccounts !== 'object') return reg;
+    let overlayChanged = false;
+    for (const accKey of Object.keys(oAccounts)) {
+      const bucket = oAccounts[accKey];
+      if (!bucket || typeof bucket !== 'object') {
+        delete oAccounts[accKey];
+        overlayChanged = true;
+        continue;
+      }
+      for (const tid of Object.keys(bucket)) {
+        const t = bucket[tid];
+        if (!t || typeof t !== 'object' || shouldPruneNonStartedTab(t) || isStartedConversationTab(t)) {
+          delete bucket[tid];
+          overlayChanged = true;
+          continue;
+        }
+        const isExpiredSleep =
+          t.sleeping &&
+          typeof t.sleepingAt === 'number' &&
+          now - t.sleepingAt > CONFIG.sleepingTabStaleMs;
+        const isStaleLive =
+          !t.sleeping &&
+          typeof t.frozenAt !== 'number' &&
+          typeof t.lastHeartbeatAt === 'number' &&
+          now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs;
+        if (isExpiredSleep || isStaleLive) {
+          delete bucket[tid];
+          overlayChanged = true;
+          continue;
+        }
+        const acc = reg.accounts[accKey];
+        if (!acc || typeof acc !== 'object') continue;
+        if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
+        const existing = acc.tabs[tid];
+        if (!existing) {
+          // 若主注册表被未刷新的旧版标签页清除了非对话页，从独立快照自动恢复显示
+          acc.tabs[tid] = t;
+        } else if (
+          typeof t.lastHeartbeatAt === 'number' &&
+          typeof existing.lastHeartbeatAt === 'number' &&
+          t.lastHeartbeatAt > existing.lastHeartbeatAt
+        ) {
+          acc.tabs[tid] = t;
+        }
+      }
+      if (Object.keys(bucket).length === 0) {
+        delete oAccounts[accKey];
+        overlayChanged = true;
+      }
+    }
+    if (overlayChanged) {
+      writeNonChatTabsOverlay(overlay);
+    }
+    return reg;
+  }
+
   function readAccountRegistry() {
     let lsReg = null;
     try {
@@ -1120,15 +1250,14 @@
 
     const gmReg = parseAccountRegistryRaw(readGmStorageRaw(CONFIG.multiAccountStorageKey));
 
+    let chosen = { accounts: {} };
     if (!lsReg && gmReg) {
       // 重开浏览器或站点存储被清空时，自动从油猴持久化存储回填多账号额度与对话快照
       try {
         localStorage.setItem(CONFIG.multiAccountStorageKey, JSON.stringify(gmReg));
       } catch {}
-      return gmReg;
-    }
-
-    if (lsReg && gmReg) {
+      chosen = gmReg;
+    } else if (lsReg && gmReg) {
       const lsSavedAt = Number(lsReg.savedAt) || 0;
       const gmSavedAt = Number(gmReg.savedAt) || 0;
       const lsCount = Object.keys(lsReg.accounts || {}).length;
@@ -1137,16 +1266,15 @@
         try {
           localStorage.setItem(CONFIG.multiAccountStorageKey, JSON.stringify(gmReg));
         } catch {}
-        return gmReg;
+        chosen = gmReg;
+      } else {
+        chosen = lsReg;
       }
-      return lsReg;
+    } else if (lsReg) {
+      chosen = lsReg;
     }
 
-    if (lsReg) {
-      return lsReg;
-    }
-
-    return { accounts: {} };
+    return mergeNonChatTabsOverlayIntoRegistry(chosen);
   }
 
   function writeAccountRegistry(reg) {
@@ -1538,6 +1666,7 @@
     const acc = reg.accounts?.[key];
     if (!acc || !acc.tabs || !acc.tabs[targetTabId]) return;
     delete acc.tabs[targetTabId];
+    upsertNonChatTabOverlay(key, targetTabId, null);
     if (Array.isArray(acc.tabOrder)) {
       acc.tabOrder = acc.tabOrder.filter((id) => id !== targetTabId);
     }
@@ -1589,6 +1718,7 @@
         ) {
           if (!isStartedConversationTab(t)) {
             delete tabs[tid];
+            upsertNonChatTabOverlay(key, tid, null);
           } else {
             t.sleeping = true;
             if (typeof t.sleepingAt !== 'number') {
@@ -1967,6 +2097,7 @@
     if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
 
     if (closing) {
+      upsertNonChatTabOverlay(key, TAB_ID, null);
       if (!isChatPage()) {
         // 非正在对话页在真正关闭时直接清理，不进入已关留存
         let removed = false;
@@ -1999,6 +2130,11 @@
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
       acc.tabs[TAB_ID] = snap;
+      if (isChatPage()) {
+        upsertNonChatTabOverlay(key, TAB_ID, null);
+      } else {
+        upsertNonChatTabOverlay(key, TAB_ID, snap);
+      }
     }
 
     writeAccountRegistry(reg);
@@ -2025,6 +2161,9 @@
     delete existing.retainedClosed;
     delete existing.retainedClosedAt;
     acc.tabs[TAB_ID] = existing;
+    if (!isChatPage()) {
+      upsertNonChatTabOverlay(key, TAB_ID, existing);
+    }
     writeAccountRegistry(reg);
   }
 
@@ -2608,6 +2747,7 @@
           missingLockFirstSeenAt.delete(tid);
           if (!isStartedConversationTab(t)) {
             delete tabs[tid];
+            upsertNonChatTabOverlay(accKey, tid, null);
             changed = true;
           }
         } else {
@@ -2627,6 +2767,7 @@
             if (now - firstMissing >= CONFIG.closedTabGraceMs) {
               missingLockFirstSeenAt.delete(tid);
               delete tabs[tid];
+              upsertNonChatTabOverlay(accKey, tid, null);
               changed = true;
             }
           } else if (!t.sleeping) {
@@ -3031,7 +3172,7 @@
             updateToggleUI();
           }
         } catch {}
-      } else if (e.key === CONFIG.pinnedSessionsStorageKey) {
+      } else if (e.key === CONFIG.pinnedSessionsStorageKey || e.key === CONFIG.nonChatTabsStorageKey) {
         updateUsageUI(true);
       } else if (e.key === CONFIG.multiAccountStorageKey) {
         // 同步本账号最新数据（若有其他同账号 Tab 刷新了数据）
