@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.29.4
+// @version      2.30.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.4';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.0';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -851,7 +851,11 @@
   let autopilotSameFpCount = shouldResetInitialPageState ? 0 : initialTabState.autopilotSameFpCount;
   let autopilotStatus =
     !shouldResetInitialPageState &&
-    (initialTabState.autopilotStatus === 'done' || initialTabState.autopilotStatus === 'needs_user')
+    (initialTabState.autopilotStatus === 'done' ||
+      initialTabState.autopilotStatus === 'turn_done' ||
+      initialTabState.autopilotStatus === 'turn_stopped' ||
+      initialTabState.autopilotStatus === 'waiting_subagent' ||
+      initialTabState.autopilotStatus === 'needs_user')
       ? initialTabState.autopilotStatus
       : 'idle';
   let autopilotReason = shouldResetInitialPageState ? '' : initialTabState.autopilotReason;
@@ -866,6 +870,7 @@
   let stuckComposerTextFirstSeenAt = 0;
   let lastObservedModelMsgSig = '';
   let lastObservedModelMsgChangedAt = 0;
+  let lastTurnSawGenerating = false;
 
   let clickCount = 0;
   let dismissedDialogCount = 0;
@@ -1825,8 +1830,10 @@
     if (!tab || typeof tab !== 'object') return '';
     if (tab.isNewChat || isNewChatPage(tab.path)) return '新对话';
     if (tab.isChat === false) return '非对话';
-    if (tab.autopilotStatus === 'done') return '已完成';
+    if (tab.autopilotStatus === 'done' || tab.autopilotStatus === 'turn_done') return '已完成';
+    if (tab.autopilotStatus === 'waiting_subagent') return '等子任务';
     if (tab.autopilotStatus === 'needs_user') return '待你处理';
+    if (tab.autopilotStatus === 'turn_stopped') return '本轮结束';
     if (!tab.enabled) return '已暂停';
     if (tab.refreshMode === 'quota_wait') {
       return tab.quotaResetLabel ? `限额(${tab.quotaResetLabel})` : '限额';
@@ -1908,6 +1915,28 @@
         bg: 'rgba(21, 128, 61, 0.36)',
       };
     }
+    if (tab.autopilotStatus === 'turn_done') {
+      return {
+        group: 'done',
+        icon: '✓',
+        shortLabel: '已完成',
+        label: tab.autopilotReason ? `已完成：${tab.autopilotReason}` : '已完成（本轮已结束）',
+        color: '#86efac',
+        bg: 'rgba(21, 128, 61, 0.36)',
+      };
+    }
+    if (tab.autopilotStatus === 'waiting_subagent') {
+      return {
+        group: 'waiting_subagent',
+        icon: '⏳',
+        shortLabel: '等子任务',
+        label: tab.autopilotReason
+          ? `等待子任务：${tab.autopilotReason}`
+          : '后台子任务仍在运行（勿视为已完成）',
+        color: '#7dd3fc',
+        bg: 'rgba(14, 116, 144, 0.38)',
+      };
+    }
     if (tab.autopilotStatus === 'needs_user') {
       return {
         group: 'needs_user',
@@ -1916,6 +1945,16 @@
         label: tab.autopilotReason ? `待你处理：${tab.autopilotReason}` : '待你处理（等待你的回复或决策）',
         color: '#fdba74',
         bg: 'rgba(234, 88, 12, 0.36)',
+      };
+    }
+    if (tab.autopilotStatus === 'turn_stopped') {
+      return {
+        group: 'turn_stopped',
+        icon: '●',
+        shortLabel: '本轮结束',
+        label: '本轮已停止生成（未附显式状态，请切回确认）',
+        color: '#cbd5e1',
+        bg: 'rgba(71, 85, 105, 0.36)',
       };
     }
     if (!tab.enabled) {
@@ -3217,18 +3256,10 @@
     continue: /^(?:【(?:自动续跑|auto-resume)(?:\s*[：:]\s*(.+?))?】|AUTOPILOT_CONTINUE(?:\s*:\s*(.+))?)$/i,
     humanOrBlocked: /^AUTOPILOT_(?:BLOCKED_HUMAN|BLOCKED(?:_[A-Z0-9_]+)?|HUMAN(?:_[A-Z0-9_]+)?)(?:\s*:\s*(.+))?$/i,
     done: /^(?:【\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*】|\[\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*\]|AUTOPILOT_DONE(?:\s*[:：]\s*.+)?)$/i,
+    turnDone: /^(?:【\s*(?:已完成|本轮完成|turn-done|done)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:已完成|本轮完成|turn-done|done)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
+    waitingSubagent: /^(?:【\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
     needsUser: /^(?:【\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
   };
-
-  // 非托管对话缺少显式哨兵时的轻量启发式兜底（仅匹配结尾段落）
-  const NEEDS_USER_HEURISTIC_PATTERNS = [
-    /请(?:你)?(?:确认|拍板|选择|决定|回复|告知|提供|补充|验收)/,
-    /你倾向(?:于)?哪|选择哪个方案|哪(?:个|种)方案|是否同意|是否确认/,
-    /等待你(?:的)?(?:确认|回复|决定|反馈|验收|选择)/,
-    /\b(?:which option|would you like|please confirm|let me know (?:which|what|if))\b/i,
-    /(?:直接)?回复\s*Q\d+/i,
-    /\bQ\d+\s*[–—~\-]\s*Q\d+\b/i,
-  ];
 
   const UNFINISHED_HANDOFF_PATTERNS = [
     /如需继续推进/,
@@ -3448,6 +3479,28 @@
         return { type: 'done', fingerprint: '', reason: '', rawLine: cleaned };
       }
 
+      const mWaitingSubagent = cleaned.match(SENTINEL_PATTERNS.waitingSubagent);
+      if (mWaitingSubagent) {
+        return {
+          type: 'waiting_subagent',
+          fingerprint: '',
+          reason: (mWaitingSubagent[1] || mWaitingSubagent[2] || '后台子任务仍在运行').trim(),
+          rawLine: cleaned,
+          heuristic: false,
+        };
+      }
+
+      const mTurnDone = cleaned.match(SENTINEL_PATTERNS.turnDone);
+      if (mTurnDone) {
+        return {
+          type: 'turn_done',
+          fingerprint: '',
+          reason: (mTurnDone[1] || mTurnDone[2] || '').trim(),
+          rawLine: cleaned,
+          heuristic: false,
+        };
+      }
+
       const mNeedsUser = cleaned.match(SENTINEL_PATTERNS.needsUser);
       if (mNeedsUser) {
         return {
@@ -3489,22 +3542,6 @@
           fingerprint: '',
           reason: '检测到未收口早停话术',
           rawLine: lines[lines.length - 1].slice(0, 80),
-        };
-      }
-    } else {
-      // 非托管协作对话未带显式哨兵时，按末尾问句或协作提示词做弱提示兜底
-      const tailLines = lines.slice(-3);
-      const tailJoined = tailLines.join('\n');
-      const lastCleaned = cleanSentinelCandidateLine(tailLines[tailLines.length - 1] || '');
-      const endsWithQuestion = lastCleaned.length >= 6 && /[？?]$/.test(lastCleaned);
-      const matchesPrompt = NEEDS_USER_HEURISTIC_PATTERNS.some((re) => re.test(tailJoined));
-      if (endsWithQuestion || matchesPrompt) {
-        return {
-          type: 'needs_user',
-          fingerprint: '',
-          reason: '疑似等待你的回复',
-          rawLine: lastCleaned,
-          heuristic: true,
         };
       }
     }
@@ -4000,15 +4037,22 @@
   }
 
   function scanAutopilotSentinel() {
-    if (!IS_TOP || !enabled || !autopilotEnabled || !isChatPage()) return;
+    if (!IS_TOP || !enabled || !isChatPage()) return;
     if (refreshMode === 'quota_wait') {
       cancelPendingAutopilot('处于限额等待态');
       return;
     }
 
     if (isGeminiGenerating()) {
-      // 用户或模型开始了新一轮生成时，自动解除之前的 done / needs_user 态
-      if (autopilotStatus === 'done' || autopilotStatus === 'needs_user') {
+      lastTurnSawGenerating = true;
+      // 用户或模型开始了新一轮生成时，自动解除之前的终态与等待态
+      if (
+        autopilotStatus === 'done' ||
+        autopilotStatus === 'turn_done' ||
+        autopilotStatus === 'turn_stopped' ||
+        autopilotStatus === 'waiting_subagent' ||
+        autopilotStatus === 'needs_user'
+      ) {
         const prevStatus = autopilotStatus;
         autopilotStatus = 'idle';
         autopilotReason = '';
@@ -4034,11 +4078,11 @@
 
     const now = Date.now();
     // 优先兜底补发输入框中滞留未发出的脚本续跑文案（如 "继续"）
-    if (tryFlushStuckAutopilotComposerText(now)) {
+    if (autopilotEnabled && tryFlushStuckAutopilotComposerText(now)) {
       return;
     }
 
-    if (now < autopilotSendRetryCooldownUntil) {
+    if (autopilotEnabled && now < autopilotSendRetryCooldownUntil) {
       return;
     }
 
@@ -4057,8 +4101,32 @@
       return;
     }
 
-    const sentinel = parseLastLineSentinel(latest.text, isAutopilotConversation());
-    if (!sentinel) return;
+    const sentinel = parseLastLineSentinel(
+      latest.text,
+      Boolean(autopilotEnabled) && isAutopilotConversation(),
+    );
+    if (!sentinel) {
+      // 无显式哨兵且刚观察到本轮从生成中停止时，标记中性弱态 turn_stopped，避免漏看且不误判语义
+      if (
+        lastTurnSawGenerating &&
+        autopilotStatus !== 'done' &&
+        autopilotStatus !== 'turn_done' &&
+        autopilotStatus !== 'turn_stopped' &&
+        autopilotStatus !== 'waiting_subagent' &&
+        autopilotStatus !== 'needs_user' &&
+        autopilotStatus !== 'limit_reached'
+      ) {
+        lastTurnSawGenerating = false;
+        autopilotStatus = 'turn_stopped';
+        autopilotReason = '';
+        persistTabState();
+        syncCurrentTabStatusIfChanged();
+        updateAutopilotUI();
+        updateCollapsedPillUI();
+        log('本轮生成已停止（未附显式状态），标记为本轮结束');
+      }
+      return;
+    }
 
     const sentinelKey = buildSentinelKey(latest, sentinel);
 
@@ -4090,9 +4158,48 @@
       return;
     }
 
+    if (sentinel.type === 'waiting_subagent') {
+      // 主回复已停止但子任务仍在运行，显式保持等待态，严禁标为已完成
+      const nextReason = sentinel.reason || '后台子任务仍在运行';
+      lastTurnSawGenerating = false;
+      if (autopilotStatus === 'waiting_subagent' && autopilotReason === nextReason) {
+        return;
+      }
+      cancelPendingAutopilot('检测到后台子任务运行中');
+      rememberHandledSentinelKey(sentinelKey);
+      autopilotStatus = 'waiting_subagent';
+      autopilotReason = nextReason;
+      persistTabState();
+      syncCurrentTabStatusIfChanged();
+      updateAutopilotUI();
+      updateCollapsedPillUI();
+      log(`检测到等待子任务状态：${nextReason}`);
+      return;
+    }
+
+    if (sentinel.type === 'turn_done') {
+      // 非托管显式完成态，标记为已完成但不触发 Autopilot 专用停刷逻辑
+      const nextReason = sentinel.reason || '';
+      lastTurnSawGenerating = false;
+      if (autopilotStatus === 'turn_done' && autopilotReason === nextReason) {
+        return;
+      }
+      cancelPendingAutopilot('检测到显式已完成状态');
+      rememberHandledSentinelKey(sentinelKey);
+      autopilotStatus = 'turn_done';
+      autopilotReason = nextReason;
+      persistTabState();
+      syncCurrentTabStatusIfChanged();
+      updateAutopilotUI();
+      updateCollapsedPillUI();
+      log(nextReason ? `检测到已完成状态：${nextReason}` : '检测到已完成状态');
+      return;
+    }
+
     if (sentinel.type === 'needs_user') {
       // 待人工断点严禁自动续跑，立即取消待发送定时器并同步橙色状态
       const nextReason = sentinel.reason || '等待你的回复或决策';
+      lastTurnSawGenerating = false;
       if (autopilotStatus === 'needs_user' && autopilotReason === nextReason) {
         return;
       }
@@ -4105,6 +4212,10 @@
       updateAutopilotUI();
       updateCollapsedPillUI();
       log(`检测到待人工状态：${nextReason}`);
+      return;
+    }
+
+    if (!autopilotEnabled) {
       return;
     }
 
@@ -6401,8 +6512,12 @@
         return '#34d399';
       case 'done':
         return '#60a5fa';
+      case 'waiting_subagent':
+        return '#38bdf8';
       case 'needs_user':
         return '#fb923c';
+      case 'turn_stopped':
+        return '#94a3b8';
       case 'quota':
         return '#c084fc';
       case 'stuck':
@@ -6659,8 +6774,10 @@
     let dotColor = '#6b7280';
     if (enabled) {
       if (!isChatPage()) dotColor = '#71717a';
-      else if (autopilotStatus === 'done') dotColor = '#60a5fa';
+      else if (autopilotStatus === 'done' || autopilotStatus === 'turn_done') dotColor = '#60a5fa';
+      else if (autopilotStatus === 'waiting_subagent') dotColor = '#38bdf8';
       else if (autopilotStatus === 'needs_user') dotColor = '#fb923c';
+      else if (autopilotStatus === 'turn_stopped') dotColor = '#94a3b8';
       else if (refreshMode === 'stuck_watch') dotColor = '#f59e0b';
       else if (refreshMode === 'quota_wait') dotColor = '#c084fc';
       else dotColor = '#34d399';
@@ -6784,6 +6901,24 @@
         autopilotMetaEl.style.color = '#93c5fd';
         setQuietSwitchVisual(autopilotSwitchEl, true, '#2563eb');
         autopilotBtn.title = '检测到 AUTOPILOT_DONE，已自动停止刷新与续跑（点击可重置恢复）';
+        break;
+      case 'turn_done':
+        autopilotMetaEl.textContent = '已完成 ✓';
+        autopilotMetaEl.style.color = '#93c5fd';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#2563eb');
+        autopilotBtn.title = autopilotReason ? `已完成：${autopilotReason}` : '当前对话已显式结束';
+        break;
+      case 'waiting_subagent':
+        autopilotMetaEl.textContent = '等子任务';
+        autopilotMetaEl.style.color = '#7dd3fc';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#0284c7');
+        autopilotBtn.title = autopilotReason ? `等待子任务：${autopilotReason}` : '后台子任务仍在运行';
+        break;
+      case 'turn_stopped':
+        autopilotMetaEl.textContent = '本轮结束';
+        autopilotMetaEl.style.color = '#cbd5e1';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#64748b');
+        autopilotBtn.title = '本轮已停止生成（未附显式状态，请切回确认）';
         break;
       case 'needs_user':
         autopilotMetaEl.textContent = '待你处理';
