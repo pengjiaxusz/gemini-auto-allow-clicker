@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.29.3
+// @version      2.29.4
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.3';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.4';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -641,6 +641,7 @@
     'section',
     'article',
     'model-response',
+    '[data-test-id="model-response"]',
     '[data-message-author-role="model"]',
     'message-content',
     '.message-content',
@@ -649,6 +650,7 @@
   const CONVERSATION_TURN_SELECTOR = [
     'user-query',
     'model-response',
+    '[data-test-id="model-response"]',
     '[data-message-author-role="user"]',
     '[data-message-author-role="model"]',
   ].join(', ');
@@ -3336,7 +3338,11 @@
 
   function findLatestModelResponse() {
     // 第一优先：先定位最新可见的模型回复外壳，再在其内部聚合正文内容（避免思考过程、隐藏节点或多块分段污染）
-    const turnSelectors = ['model-response', '[data-message-author-role="model"]'];
+    const turnSelectors = [
+      'model-response',
+      '[data-test-id="model-response"]',
+      '[data-message-author-role="model"]',
+    ];
     for (const turnSel of turnSelectors) {
       const turns = [];
       for (const root of activeRoots) {

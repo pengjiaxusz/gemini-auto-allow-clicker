@@ -482,3 +482,35 @@ test('用户手动重置已完工对话后当前回复暂不重入 done，出现
   scanUntilStable(sb);
   assert.equal(sb.api.getRuntimeState().autopilotStatus, 'done');
 });
+
+test('新版 section[data-test-id="model-response"] 无 message-content 结构下仍能识别 【自动托管完成】', () => {
+  const sb = createSandbox();
+
+  // 还原新版 Gemini 页面结构：section[data-test-id="model-response"] 内仅含原子类 div/p/span
+  const sectionTurn = new MockElement('section', {
+    attrs: { 'data-test-id': 'model-response' },
+  });
+  const bodyDiv = new MockElement('div', {
+    classes: ['x9f619', 'xeuugli'],
+    text: '已经为 Dunting 文件浏览器加上了「工作区背景模式」设置。\nPR: https://github.com/DuntingProject/dunting/pull/2952',
+  });
+  const doneWrap = new MockElement('div', { classes: ['x9f619'] });
+  const doneP = new MockElement('p', { classes: ['x9f619'] });
+  const doneSpan = new MockElement('span', { text: '【自动托管完成】' });
+  doneP.appendChild(doneSpan);
+  doneWrap.appendChild(doneP);
+  sectionTurn.appendChild(bodyDiv);
+  sectionTurn.appendChild(doneWrap);
+  sb.rootBody.appendChild(sectionTurn);
+
+  const latest = sb.api.findLatestModelResponse();
+  assert.ok(latest, '应能通过 data-test-id="model-response" 定位到最新模型回复');
+  assert.match(latest.text, /【自动托管完成】$/);
+
+  scanUntilStable(sb);
+
+  const state = sb.api.getRuntimeState();
+  assert.equal(state.autopilotStatus, 'done', '应识别为 done 已完成状态');
+  const snap = sb.api.buildCurrentTabSnapshot();
+  assert.equal(sb.api.classifyTabRecord(snap).group, 'done', '左侧状态分类应为 done（蓝色圆点）');
+});
