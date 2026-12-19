@@ -230,3 +230,37 @@ test('场景 3：buildPinnedEntries 可关联实时活跃 Tab 状态，且在 Ta
   assert.equal(api.unpinSession('https://gemini.google.com/u/2/app/conv-closed'), true);
   assert.equal(api.loadPinnedSessions().length, 1);
 });
+
+test('场景 4：钉住图标使用 SVG 而非 emoji、移除会话行 ↗ 小箭头并保留顶部取消钉住交互', () => {
+  assert.equal(
+    USERSCRIPT_SOURCE.includes('📌'),
+    false,
+    '脚本中不应再使用 📌 emoji 作为钉住图标'
+  );
+  assert.ok(
+    USERSCRIPT_SOURCE.includes('function createPinIcon('),
+    '应提供 SVG 钉住图标辅助函数 createPinIcon'
+  );
+  assert.ok(
+    USERSCRIPT_SOURCE.includes('createPinIcon(true)'),
+    '顶部已钉住卡片取消按钮应渲染实心 SVG 钉子图标'
+  );
+  assert.ok(
+    USERSCRIPT_SOURCE.includes('createPinIcon(isPinnedTab)'),
+    '账号列表会话行钉住按钮应根据状态渲染 SVG 钉子图标'
+  );
+  assert.ok(
+    USERSCRIPT_SOURCE.includes("'data-pin-action': 'unpin'"),
+    '顶部取消钉住按钮应标记 data-pin-action="unpin"'
+  );
+  assert.ok(
+    USERSCRIPT_SOURCE.includes("unpinBtn.addEventListener('pointerdown'"),
+    '顶部取消钉住按钮应拦截 pointerdown 冒泡避免被行点击抢占'
+  );
+  const arrowLines = USERSCRIPT_SOURCE.split('\n').filter((line) => line.includes('↗'));
+  assert.deepEqual(
+    arrowLines.map((l) => l.trim()),
+    ["mkActionBtn('Usage ↗', {"],
+    '仅应保留外部 Usage 链接按钮的 ↗，会话与钉住行应移除小箭头'
+  );
+});
