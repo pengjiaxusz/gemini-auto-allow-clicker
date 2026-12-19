@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.30.2
+// @version      2.30.3
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.2';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.3';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -884,6 +884,7 @@
   let headerBarEl = null;
   let dragTitleEl = null;
   let newChatBtnEl = null;
+  let pinCurrentBtnEl = null;
   let refreshAllBtnEl = null;
   let collapseBtnEl = null;
   let resizeLeftHandleEl = null;
@@ -6652,6 +6653,10 @@
         newChatBtnEl.style.padding = '0 9px';
         newChatBtnEl.style.fontSize = '12px';
       }
+      if (pinCurrentBtnEl) {
+        pinCurrentBtnEl.style.width = '30px';
+        pinCurrentBtnEl.style.height = '30px';
+      }
       if (refreshAllBtnEl) {
         refreshAllBtnEl.style.width = '30px';
         refreshAllBtnEl.style.height = '30px';
@@ -6690,6 +6695,10 @@
         newChatBtnEl.style.height = '24px';
         newChatBtnEl.style.padding = '0 7px';
         newChatBtnEl.style.fontSize = '11px';
+      }
+      if (pinCurrentBtnEl) {
+        pinCurrentBtnEl.style.width = '24px';
+        pinCurrentBtnEl.style.height = '24px';
       }
       if (refreshAllBtnEl) {
         refreshAllBtnEl.style.width = '24px';
@@ -7431,6 +7440,32 @@
     const pinnedList = loadPinnedSessions();
     const pinnedEntries = buildPinnedEntries(pinnedList, accounts, nowForTabs);
     const pinnedUrlSet = new Set(pinnedList.map((p) => p.url));
+
+    if (pinCurrentBtnEl) {
+      const currentNormUrl = isChatPage() ? normalizePinnedSessionUrl(location.href) : '';
+      const isCurrentPinned = Boolean(currentNormUrl && pinnedUrlSet.has(currentNormUrl));
+      const canPinCurrent = Boolean(currentNormUrl);
+      const nextPinState = !canPinCurrent ? 'disabled' : isCurrentPinned ? 'unpin' : 'pin';
+      if (pinCurrentBtnEl.getAttribute('data-pin-action') !== nextPinState) {
+        pinCurrentBtnEl.setAttribute('data-pin-action', nextPinState);
+        clearChildren(pinCurrentBtnEl);
+        pinCurrentBtnEl.appendChild(createPinIcon(isCurrentPinned));
+      }
+      pinCurrentBtnEl.disabled = !canPinCurrent;
+      pinCurrentBtnEl.style.cursor = canPinCurrent ? 'pointer' : 'default';
+      pinCurrentBtnEl.style.opacity = canPinCurrent ? '1' : '0.35';
+      pinCurrentBtnEl.style.color = isCurrentPinned ? '#fbbf24' : '#a1a1aa';
+      pinCurrentBtnEl.style.background = isCurrentPinned ? 'rgba(251, 191, 36, 0.12)' : 'transparent';
+      pinCurrentBtnEl.title = !canPinCurrent
+        ? '当前不是具体对话页面，无法置顶'
+        : isCurrentPinned
+        ? '取消置顶当前会话'
+        : '置顶当前会话（在顶部快捷区显示）';
+      pinCurrentBtnEl.setAttribute(
+        'aria-label',
+        !canPinCurrent ? '当前不是具体对话页面，无法置顶' : isCurrentPinned ? '取消置顶当前会话' : '置顶当前会话'
+      );
+    }
     const pinnedSig = pinnedEntries
       .map(
         (entry) =>
@@ -7827,9 +7862,6 @@
           const isMutedTab = isSleeping || isRetainedClosed;
           const isWarnStatus =
             t.status.group === 'stuck' || t.status.group === 'quota' || t.status.group === 'limit';
-          const tabNormUrl = normalizePinnedSessionUrl(t.url);
-          const isPinnedTab = Boolean(tabNormUrl && pinnedUrlSet.has(tabNormUrl));
-
           const tabStatusLabel = t.isCurrentTab
             ? '本页'
             : isRetainedClosed
@@ -7886,63 +7918,6 @@
               dismissAccountTab(acc.index, t.tabId);
             });
             rightNodes.push(dismissBtn);
-          }
-
-          if (tabNormUrl) {
-            const pinBtn = h(
-              'button',
-              {
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: '18px',
-                height: '18px',
-                border: 'none',
-                borderRadius: '4px',
-                background: 'transparent',
-                color: isPinnedTab ? '#fbbf24' : '#71717a',
-                padding: '0',
-                cursor: 'pointer',
-                flexShrink: '0',
-                opacity: isPinnedTab ? '1' : '0.5',
-                position: 'relative',
-                zIndex: '1',
-                transition: 'opacity 0.14s ease, color 0.14s ease, background 0.14s ease',
-              },
-              createPinIcon(isPinnedTab),
-              {
-                type: 'button',
-                title: isPinnedTab ? '取消钉住该会话' : '钉住该会话（在顶部快捷区显示）',
-                'aria-label': isPinnedTab ? '取消钉住该会话' : '钉住该会话',
-                'data-pin-action': isPinnedTab ? 'unpin' : 'pin',
-              }
-            );
-            pinBtn.addEventListener('mouseenter', () => {
-              pinBtn.style.opacity = '1';
-              pinBtn.style.color = '#fbbf24';
-              pinBtn.style.background = 'rgba(251, 191, 36, 0.12)';
-            });
-            pinBtn.addEventListener('mouseleave', () => {
-              pinBtn.style.opacity = isPinnedTab ? '1' : '0.5';
-              pinBtn.style.color = isPinnedTab ? '#fbbf24' : '#71717a';
-              pinBtn.style.background = 'transparent';
-            });
-            const stopTabPinBubble = (e) => {
-              e.stopPropagation();
-            };
-            pinBtn.addEventListener('mousedown', stopTabPinBubble);
-            pinBtn.addEventListener('pointerdown', stopTabPinBubble);
-            pinBtn.addEventListener('click', (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              togglePinSession({
-                url: tabNormUrl,
-                title: t.title || '对话',
-                accountIndex: acc.index,
-                prefix: acc.prefix,
-              });
-            });
-            rightNodes.push(pinBtn);
           }
 
           const actionHint = t.isCurrentTab
@@ -8396,6 +8371,43 @@
       openNewChatForAccount(getAccountIndex(), getAccountPrefix());
     });
 
+    const pinCurrentBtn = document.createElement('button');
+    pinCurrentBtn.type = 'button';
+    pinCurrentBtn.setAttribute(UI_ATTR, 'pin-current-btn');
+    pinCurrentBtn.title = '置顶当前会话（在顶部快捷区显示）';
+    pinCurrentBtn.setAttribute('aria-label', '置顶当前会话');
+    Object.assign(pinCurrentBtn.style, ghostBtnBase, {
+      width: '24px',
+      padding: '0',
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+    });
+    pinCurrentBtn.appendChild(createPinIcon(false));
+    pinCurrentBtn.addEventListener('mouseenter', () => {
+      if (pinCurrentBtn.disabled) return;
+      pinCurrentBtn.style.background = 'rgba(251, 191, 36, 0.14)';
+      pinCurrentBtn.style.color = '#fbbf24';
+    });
+    pinCurrentBtn.addEventListener('mouseleave', () => {
+      const pinnedNow = pinCurrentBtn.getAttribute('data-pin-action') === 'unpin';
+      pinCurrentBtn.style.background = pinnedNow ? 'rgba(251, 191, 36, 0.12)' : 'transparent';
+      pinCurrentBtn.style.color = pinnedNow ? '#fbbf24' : '#a1a1aa';
+    });
+    pinCurrentBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!isChatPage()) return;
+      const curUrl = normalizePinnedSessionUrl(location.href);
+      if (!curUrl) return;
+      togglePinSession({
+        url: curUrl,
+        title: getCleanTabTitle() || '对话',
+        accountIndex: getAccountIndex(),
+        prefix: getAccountPrefix(),
+      });
+    });
+
     const refreshAllBtn = document.createElement('button');
     refreshAllBtn.type = 'button';
     refreshAllBtn.setAttribute(UI_ATTR, 'refresh-all-btn');
@@ -8422,6 +8434,7 @@
 
     const headerActions = h('div', { display: 'flex', alignItems: 'center', gap: '2px' }, [
       newChatBtn,
+      pinCurrentBtn,
       refreshAllBtn,
       collapseBtn,
     ]);
@@ -8713,6 +8726,7 @@
     headerBarEl = headerBar;
     dragTitleEl = dragTitle;
     newChatBtnEl = newChatBtn;
+    pinCurrentBtnEl = pinCurrentBtn;
     refreshAllBtnEl = refreshAllBtn;
     collapseBtnEl = collapseBtn;
     resizeLeftHandleEl = resizeLeft;

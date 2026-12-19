@@ -231,7 +231,7 @@ test('场景 3：buildPinnedEntries 可关联实时活跃 Tab 状态，且在 Ta
   assert.equal(api.loadPinnedSessions().length, 1);
 });
 
-test('场景 4：钉住图标使用 SVG 而非 emoji、移除会话行 ↗ 小箭头并保留顶部取消钉住交互', () => {
+test('场景 4：置顶按钮移至顶栏控制当前会话，保留顶部已钉住取消按钮，移除会话行尾部钉子', () => {
   assert.equal(
     USERSCRIPT_SOURCE.includes('📌'),
     false,
@@ -242,12 +242,21 @@ test('场景 4：钉住图标使用 SVG 而非 emoji、移除会话行 ↗ 小�
     '应提供 SVG 钉住图标辅助函数 createPinIcon'
   );
   assert.ok(
-    USERSCRIPT_SOURCE.includes('createPinIcon(true)'),
-    '顶部已钉住卡片取消按钮应渲染实心 SVG 钉子图标'
+    USERSCRIPT_SOURCE.includes("pinCurrentBtn.setAttribute(UI_ATTR, 'pin-current-btn')"),
+    '顶栏应提供当前会话置顶按钮'
   );
   assert.ok(
+    USERSCRIPT_SOURCE.includes('createPinIcon(isCurrentPinned)'),
+    '顶栏置顶按钮应根据当前会话是否已置顶渲染 SVG 钉子图标'
+  );
+  assert.ok(
+    USERSCRIPT_SOURCE.includes('createPinIcon(true)'),
+    '顶部已钉住卡片取消按钮应保留实心 SVG 钉子图标'
+  );
+  assert.equal(
     USERSCRIPT_SOURCE.includes('createPinIcon(isPinnedTab)'),
-    '账号列表会话行钉住按钮应根据状态渲染 SVG 钉子图标'
+    false,
+    '账号列表每条会话后面不应再渲染钉子按钮'
   );
   assert.ok(
     USERSCRIPT_SOURCE.includes("'data-pin-action': 'unpin'"),
