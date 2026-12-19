@@ -971,3 +971,95 @@ test('场景 4D：仅剩 1 个 sleeping Tab 且同时超过 sleepingTabStaleMs �
   assert.deepEqual(remainingIds, [0], '仅剩 1 个超 7 天节能 Tab 且账号超期时，必须随过期清理移除而非永久滞留');
   assert.equal(api.readAccountRegistry().accounts['9'], undefined);
 });
+
+test('场景 5A：新对话与非对话页存活时必须保留显示，仅在心跳超时、锁丢失、冻结或关闭时视作关闭清理', async () => {
+  const env = createBrowserSandbox({ pathname: '/u/0/app/host', tabId: 'tab-host' });
+  const { api } = env;
+  const t0 = env.getNow();
+  const staleMs = api.CONFIG.tabHeartbeatStaleMs;
+  const graceMs = api.CONFIG.closedTabGraceMs;
+
+  // 1) 存活的新对话页与非对话页必须正常显示，不被提前清理
+  const reg = {
+    accounts: {
+      0: buildAccountRecord(0, t0, {
+        'tab-host': buildTabRecord('tab-host', t0),
+      }),
+      1: buildAccountRecord(1, t0, {
+        'tab-new-live': buildTabRecord('tab-new-live', t0, {
+          title: '新对话',
+          path: '/u/1/app',
+          url: 'https://gemini.google.com/u/1/app',
+          isChat: false,
+          isNewChat: true,
+          hasWebLock: true,
+        }),
+        'tab-usage-live': buildTabRecord('tab-usage-live', t0, {
+          title: '用量页',
+          path: '/u/1/usage',
+          url: 'https://gemini.google.com/u/1/usage',
+          isChat: false,
+          isNewChat: false,
+          hasWebLock: true,
+        }),
+        'tab-new-stale': buildTabRecord('tab-new-stale', t0 - staleMs - 100, {
+          title: '新对话',
+          path: '/u/1/app',
+          url: 'https://gemini.google.com/u/1/app',
+          isChat: false,
+          isNewChat: true,
+          hasWebLock: false,
+        }),
+        'tab-conv-stale': buildTabRecord('tab-conv-stale', t0 - staleMs - 100, {
+          title: '进行中对话',
+          path: '/u/1/app/conv-1',
+          url: 'https://gemini.google.com/u/1/app/conv-1',
+          isChat: true,
+          isNewChat: false,
+          hasWebLock: false,
+        }),
+      }),
+    },
+  };
+  api.writeAccountRegistry(reg);
+
+  const afterPrune = api.readAccountRegistry();
+  assert.equal(api.pruneAccountRegistry(afterPrune, t0), true);
+  api.writeAccountRegistry(afterPrune);
+
+  const acc1Tabs = api.getActiveTabsForAccount(afterPrune.accounts['1'], t0);
+  const acc1Map = Object.fromEntries(acc1Tabs.map((t) => [t.tabId, t]));
+  assert.equal(acc1Map['tab-new-live']?.status.shortLabel, '新对话', '存活的新对话页必须显示');
+  assert.equal(acc1Map['tab-usage-live']?.status.shortLabel, '非对话', '存活的非对话页必须显示');
+  assert.equal(acc1Map['tab-new-stale'], undefined, '心跳超时的新对话页应视作关闭直接清理');
+  assert.equal(acc1Map['tab-conv-stale']?.status.group, 'sleeping', '心跳超时的进行中对话应保留为已节能');
+
+  // 2) Web Locks 对账：持锁的新对话页继续保留；丢锁超过宽限期的非对话页直接清理
+  env.holdTabLock('tab-new-live');
+  await api.reconcileLiveTabsWithLocks(true);
+  env.advanceMs(graceMs + 10);
+  await api.reconcileLiveTabsWithLocks(true);
+
+  const afterLock = api.readAccountRegistry();
+  assert.ok(afterLock.accounts['1'].tabs['tab-new-live'], '仍持有 Web Lock 的新对话页必须保留');
+  assert.equal(afterLock.accounts['1'].tabs['tab-usage-live'], undefined, '锁丢失超宽限期的非对话页必须直接清理');
+
+  // 3) 新对话页自身触发 freeze / closing 时直接清理，不保留为 sleeping 或 retainedClosed
+  const newChatEnv = createBrowserSandbox({ pathname: '/u/3/app', tabId: 'tab-u3-new' });
+  newChatEnv.api.upsertCurrentTabHeartbeat(false);
+  assert.ok(newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'], '打开新对话页应写入存活快照');
+  newChatEnv.api.upsertCurrentTabFrozen();
+  assert.equal(
+    newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'],
+    undefined,
+    '新对话页进入冻结/节能时应直接清理'
+  );
+  newChatEnv.api.upsertCurrentTabHeartbeat(false);
+  assert.ok(newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'], '重新活跃后应恢复快照');
+  newChatEnv.api.upsertCurrentTabHeartbeat(true);
+  assert.equal(
+    newChatEnv.api.readAccountRegistry().accounts['3'].tabs['tab-u3-new'],
+    undefined,
+    '新对话页关闭时应直接清理，不进入已关留存'
+  );
+});

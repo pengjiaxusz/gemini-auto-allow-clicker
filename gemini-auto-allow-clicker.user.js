@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.29.0
+// @version      2.29.1
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.0';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.29.1';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -1417,6 +1417,18 @@
     return true;
   }
 
+  function shouldPruneNonStartedTab(tab) {
+    if (!tab || typeof tab !== 'object' || isStartedConversationTab(tab)) return false;
+    return Boolean(
+      tab.sleeping ||
+        typeof tab.sleepingAt === 'number' ||
+        typeof tab.frozenAt === 'number' ||
+        tab.retainedClosed ||
+        typeof tab.retainedClosedAt === 'number' ||
+        typeof tab.closedAt === 'number'
+    );
+  }
+
   function isNonClosedTabRecord(tab) {
     return Boolean(
       tab &&
@@ -1463,6 +1475,14 @@
     if (!acc || !acc.tabs || typeof acc.tabs !== 'object') return false;
     const tabs = acc.tabs;
     let changed = false;
+
+    for (const [tid, t] of Object.entries(tabs)) {
+      if (tid === TAB_ID) continue;
+      if (shouldPruneNonStartedTab(t)) {
+        delete tabs[tid];
+        changed = true;
+      }
+    }
 
     const hasLiveOrSleeping = Object.values(tabs).some((t) => isNonClosedTabRecord(t));
     if (hasLiveOrSleeping) {
@@ -1542,10 +1562,10 @@
       }
       const tabs = acc.tabs && typeof acc.tabs === 'object' ? acc.tabs : {};
 
-      // 先清理损坏条目、旧版本遗留的 offline 标记以及未真正开始的对话/非对话页
+      // 先清理损坏条目、旧版本遗留的 offline 标记以及已进入关闭/节能的非对话页（存活期保留显示）
       for (const tid of Object.keys(tabs)) {
         const t = tabs[tid];
-        if (!t || typeof t !== 'object' || t.offline || !isStartedConversationTab(t)) {
+        if (!t || typeof t !== 'object' || t.offline || shouldPruneNonStartedTab(t)) {
           delete tabs[tid];
           changed = true;
         }
@@ -1565,14 +1585,18 @@
           continue;
         }
 
-        // 未触发关闭事件但心跳超时：判定为浏览器节能策略挂起/丢弃，保留为节能态
+        // 未触发关闭事件但心跳超时：非对话页视作关闭直接清理，进行中对话保留为节能态
         if (
           typeof t.lastHeartbeatAt === 'number' &&
           now - t.lastHeartbeatAt > CONFIG.tabHeartbeatStaleMs
         ) {
-          t.sleeping = true;
-          if (typeof t.sleepingAt !== 'number') {
-            t.sleepingAt = now;
+          if (!isStartedConversationTab(t)) {
+            delete tabs[tid];
+          } else {
+            t.sleeping = true;
+            if (typeof t.sleepingAt !== 'number') {
+              t.sleepingAt = now;
+            }
           }
           changed = true;
         }
@@ -1850,7 +1874,7 @@
     const list = [];
     for (const [tid, t] of Object.entries(rawTabs)) {
       if (!t || typeof t !== 'object') continue;
-      if (t.offline || !isStartedConversationTab(t)) continue;
+      if (t.offline || shouldPruneNonStartedTab(t)) continue;
       if (
         !t.retainedClosed &&
         typeof t.closedAt === 'number' &&
@@ -1945,25 +1969,23 @@
     acc.prefix = getAccountPrefix();
     if (!acc.tabs || typeof acc.tabs !== 'object') acc.tabs = {};
 
-    if (!isChatPage()) {
-      // 非真正开始的对话页（如 /app 新对话或其它非对话地址）直接视作关闭
-      let removed = false;
-      if (acc.tabs[TAB_ID]) {
-        delete acc.tabs[TAB_ID];
-        removed = true;
-      }
-      if (Array.isArray(acc.tabOrder) && acc.tabOrder.includes(TAB_ID)) {
-        acc.tabOrder = acc.tabOrder.filter((id) => id !== TAB_ID);
-        removed = true;
-      }
-      lastTabSnapshotSig = '';
-      if (!closing) acc.lastSeenAt = now;
-      writeAccountRegistry(reg);
-      if (removed) broadcastTabClosed();
-      return;
-    }
-
     if (closing) {
+      if (!isChatPage()) {
+        // 非正在对话页在真正关闭时直接清理，不进入已关留存
+        let removed = false;
+        if (acc.tabs[TAB_ID]) {
+          delete acc.tabs[TAB_ID];
+          removed = true;
+        }
+        if (Array.isArray(acc.tabOrder) && acc.tabOrder.includes(TAB_ID)) {
+          acc.tabOrder = acc.tabOrder.filter((id) => id !== TAB_ID);
+          removed = true;
+        }
+        lastTabSnapshotSig = '';
+        writeAccountRegistry(reg);
+        if (removed) broadcastTabClosed();
+        return;
+      }
       if (acc.tabs[TAB_ID]) {
         acc.tabs[TAB_ID].closedAt = now;
         delete acc.tabs[TAB_ID].frozenAt;
@@ -1974,7 +1996,9 @@
       }
     } else {
       acc.lastSeenAt = now;
-      purgeRetainedClosedTabs(acc);
+      if (isChatPage()) {
+        purgeRetainedClosedTabs(acc);
+      }
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
       acc.tabs[TAB_ID] = snap;
@@ -2551,7 +2575,7 @@
           continue;
         }
         const t = tabs[tid];
-        if (!t || typeof t !== 'object' || !isStartedConversationTab(t)) {
+        if (!t || typeof t !== 'object') {
           missingLockFirstSeenAt.delete(tid);
           delete tabs[tid];
           changed = true;
@@ -2593,8 +2617,12 @@
           changed = true;
         } else if (t.retainedClosed || typeof t.closedAt === 'number') {
           missingLockFirstSeenAt.delete(tid);
+          if (!isStartedConversationTab(t)) {
+            delete tabs[tid];
+            changed = true;
+          }
         } else {
-          // 锁已释放但未触发关闭事件：判定为浏览器节能策略挂起/丢弃，保留为节能态
+          // 锁已释放但未触发关闭事件：非对话页视作关闭直接清理，进行中对话保留为节能态
           if (!t.sleeping) {
             const firstMissing = missingLockFirstSeenAt.get(tid) || now;
             if (!missingLockFirstSeenAt.has(tid)) {
@@ -2602,12 +2630,20 @@
             }
             if (now - firstMissing >= CONFIG.closedTabGraceMs) {
               missingLockFirstSeenAt.delete(tid);
-              t.sleeping = true;
-              if (typeof t.sleepingAt !== 'number') {
-                t.sleepingAt = now;
+              if (!isStartedConversationTab(t)) {
+                delete tabs[tid];
+              } else {
+                t.sleeping = true;
+                if (typeof t.sleepingAt !== 'number') {
+                  t.sleepingAt = now;
+                }
               }
               changed = true;
             }
+          } else if (!isStartedConversationTab(t)) {
+            missingLockFirstSeenAt.delete(tid);
+            delete tabs[tid];
+            changed = true;
           }
         }
       }
@@ -8530,7 +8566,6 @@
     nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
     lastObservedPathname = String(nextPath || '');
     persistTabState();
-    upsertCurrentTabHeartbeat(false);
     upsertCurrentTabHeartbeat(false);
     updateToggleUI();
     updateAutopilotUI();
