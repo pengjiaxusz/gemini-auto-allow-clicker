@@ -144,7 +144,7 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
   assert.equal(waitingCls.group, 'waiting_subagent');
   assert.equal(waitingCls.shortLabel, '等子任务');
   assert.equal(getLastKnownConversationStatus(waitingTab), '等子任务');
-  assert.equal(getStatusDotColor('waiting_subagent'), '#38bdf8');
+  assert.equal(getStatusDotColor('waiting_subagent'), '#facc15');
 
   const stoppedTab = {
     isChat: true,
@@ -157,13 +157,17 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
   assert.equal(stoppedCls.group, 'turn_stopped');
   assert.equal(stoppedCls.shortLabel, '本轮结束');
   assert.equal(getLastKnownConversationStatus(stoppedTab), '本轮结束');
-  assert.equal(getStatusDotColor('turn_stopped'), '#94a3b8');
+  assert.equal(getStatusDotColor('turn_stopped'), '#f472b6');
 
   assert.notEqual(getStatusDotColor('needs_user'), getStatusDotColor('running'));
   assert.notEqual(getStatusDotColor('needs_user'), getStatusDotColor('done'));
   assert.notEqual(getStatusDotColor('waiting_subagent'), getStatusDotColor('done'));
   assert.notEqual(getStatusDotColor('turn_stopped'), getStatusDotColor('done'));
   assert.notEqual(getStatusDotColor('turn_stopped'), getStatusDotColor('running'));
+  assert.notEqual(getStatusDotColor('turn_stopped'), getStatusDotColor('paused'));
+  assert.notEqual(getStatusDotColor('turn_stopped'), getStatusDotColor('retained_closed'));
+  assert.notEqual(getStatusDotColor('waiting_subagent'), getStatusDotColor('turn_stopped'));
+  assert.notEqual(getStatusDotColor('waiting_subagent'), getStatusDotColor('running'));
 });
 
 test('自动续跑稳定性与发送延迟已收紧', () => {

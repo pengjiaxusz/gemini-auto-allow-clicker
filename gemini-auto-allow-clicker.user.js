@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.30.1
+// @version      2.30.2
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.1';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.2';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -1911,8 +1911,8 @@
         icon: '✓',
         shortLabel: '已完成',
         label: '已完成（已停刷）',
-        color: '#86efac',
-        bg: 'rgba(21, 128, 61, 0.36)',
+        color: '#93c5fd',
+        bg: 'rgba(37, 99, 235, 0.36)',
       };
     }
     if (tab.autopilotStatus === 'turn_done') {
@@ -1921,8 +1921,8 @@
         icon: '✓',
         shortLabel: '已完成',
         label: tab.autopilotReason ? `已完成：${tab.autopilotReason}` : '已完成（本轮已结束）',
-        color: '#86efac',
-        bg: 'rgba(21, 128, 61, 0.36)',
+        color: '#93c5fd',
+        bg: 'rgba(37, 99, 235, 0.36)',
       };
     }
     if (tab.autopilotStatus === 'waiting_subagent') {
@@ -1933,8 +1933,8 @@
         label: tab.autopilotReason
           ? `等待子任务：${tab.autopilotReason}`
           : '后台子任务仍在运行（勿视为已完成）',
-        color: '#7dd3fc',
-        bg: 'rgba(14, 116, 144, 0.38)',
+        color: '#fde047',
+        bg: 'rgba(161, 98, 7, 0.38)',
       };
     }
     if (tab.autopilotStatus === 'needs_user') {
@@ -1953,8 +1953,8 @@
         icon: '●',
         shortLabel: '本轮结束',
         label: '本轮已停止生成（未附显式状态，请切回确认）',
-        color: '#cbd5e1',
-        bg: 'rgba(71, 85, 105, 0.36)',
+        color: '#f9a8d4',
+        bg: 'rgba(190, 24, 93, 0.36)',
       };
     }
     if (!tab.enabled) {
@@ -6545,11 +6545,11 @@
       case 'done':
         return '#60a5fa';
       case 'waiting_subagent':
-        return '#38bdf8';
+        return '#facc15';
       case 'needs_user':
         return '#fb923c';
       case 'turn_stopped':
-        return '#94a3b8';
+        return '#f472b6';
       case 'quota':
         return '#c084fc';
       case 'stuck':
@@ -6806,10 +6806,10 @@
     let dotColor = '#6b7280';
     if (enabled) {
       if (!isChatPage()) dotColor = '#71717a';
-      else if (autopilotStatus === 'done' || autopilotStatus === 'turn_done') dotColor = '#60a5fa';
-      else if (autopilotStatus === 'waiting_subagent') dotColor = '#38bdf8';
-      else if (autopilotStatus === 'needs_user') dotColor = '#fb923c';
-      else if (autopilotStatus === 'turn_stopped') dotColor = '#94a3b8';
+      else if (autopilotStatus === 'done' || autopilotStatus === 'turn_done') dotColor = getStatusDotColor('done');
+      else if (autopilotStatus === 'waiting_subagent') dotColor = getStatusDotColor('waiting_subagent');
+      else if (autopilotStatus === 'needs_user') dotColor = getStatusDotColor('needs_user');
+      else if (autopilotStatus === 'turn_stopped') dotColor = getStatusDotColor('turn_stopped');
       else if (refreshMode === 'stuck_watch') dotColor = '#f59e0b';
       else if (refreshMode === 'quota_wait') dotColor = '#c084fc';
       else dotColor = '#34d399';
@@ -6942,14 +6942,14 @@
         break;
       case 'waiting_subagent':
         autopilotMetaEl.textContent = '等子任务';
-        autopilotMetaEl.style.color = '#7dd3fc';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#0284c7');
+        autopilotMetaEl.style.color = '#fde047';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#ca8a04');
         autopilotBtn.title = autopilotReason ? `等待子任务：${autopilotReason}` : '后台子任务仍在运行';
         break;
       case 'turn_stopped':
         autopilotMetaEl.textContent = '本轮结束';
-        autopilotMetaEl.style.color = '#cbd5e1';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#64748b');
+        autopilotMetaEl.style.color = '#f9a8d4';
+        setQuietSwitchVisual(autopilotSwitchEl, true, '#db2777');
         autopilotBtn.title = '本轮已停止生成（未附显式状态，请切回确认）';
         break;
       case 'needs_user':
