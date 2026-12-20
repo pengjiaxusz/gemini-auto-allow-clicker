@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.31.0
+// @version      2.31.1
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.31.0';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.31.1';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -7916,6 +7916,10 @@
   function openSortDropdownMenu() {
     if (!sortMenuEl || !sortCycleBtnEl) return;
     hideTooltip();
+    if (document.body && sortMenuEl.parentNode !== document.body) {
+      document.body.appendChild(sortMenuEl);
+    }
+    sortMenuEl.style.zIndex = '2147483647';
     sortMenuOpen = true;
     renderSortDropdownMenu();
     sortMenuEl.style.display = 'flex';
@@ -9192,7 +9196,7 @@
     Object.assign(backdrop.style, {
       position: 'fixed',
       inset: '0',
-      zIndex: '2147483646',
+      zIndex: '2147483645',
       display: 'none',
       background: 'rgba(9, 9, 11, 0.56)',
       backdropFilter: 'blur(2px)',
@@ -9211,7 +9215,7 @@
       position: 'fixed',
       top: `${uiLayoutState.top}px`,
       left: '0px',
-      zIndex: '2147483647',
+      zIndex: '2147483646',
       fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       boxSizing: 'border-box',
     });
@@ -9234,10 +9238,9 @@
       pointerEvents: 'none',
       boxSizing: 'border-box',
     });
-    document.body.appendChild(tip);
     tooltipEl = tip;
 
-    // 排序模式浮动下拉菜单（挂载至 body 避免被面板内部滚动裁切）
+    // 排序模式浮动下拉菜单（在面板之后挂载至 body，且 z-index 严格高于面板）
     const sortMenu = document.createElement('div');
     sortMenu.setAttribute(UI_ATTR, 'sort-menu');
     sortMenu.setAttribute('role', 'menu');
@@ -9256,9 +9259,9 @@
       border: '1px solid rgba(255, 255, 255, 0.12)',
       boxShadow: '0 12px 30px rgba(0, 0, 0, 0.56)',
       fontFamily: 'system-ui, -apple-system, sans-serif',
+      pointerEvents: 'auto',
       boxSizing: 'border-box',
     });
-    document.body.appendChild(sortMenu);
     sortMenuEl = sortMenu;
 
     // 1. 折叠态静默胶囊（整颗可拖、轻点展开）
@@ -9737,6 +9740,8 @@
     container.appendChild(pill);
     container.appendChild(expanded);
     document.body.appendChild(container);
+    document.body.appendChild(tip);
+    document.body.appendChild(sortMenu);
 
     const bindEdgeResize = (handleEl, edgeSide) => {
       handleEl.addEventListener('pointerdown', (e) => {
