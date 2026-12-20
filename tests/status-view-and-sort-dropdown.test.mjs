@@ -449,7 +449,7 @@ test('排序按钮点击展开下拉菜单，选择模式后立即生效并关�
   assert.equal(sortMenu.style.display, 'flex');
   assert.equal(sortBtn.getAttribute('aria-expanded'), 'true');
 
-  const menuItems = findAll(sortMenu, (n) => n.getAttribute?.('data-sort-mode') !== null);
+  const menuItems = findAll(sortMenu, (n) => Boolean(n.getAttribute?.('data-sort-mode')));
   assert.equal(menuItems.length, api.SORT_MODES.length, '下拉菜单应包含全部排序模式');
 
   // 直接选择「周额」排序
