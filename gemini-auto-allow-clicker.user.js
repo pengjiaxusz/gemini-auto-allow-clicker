@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Auto Allow Clicker
 // @namespace    https://gemini.google.com/
-// @version      2.30.4
+// @version      2.31.0
 // @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
 // @match        https://gemini.google.com/*
 // @match        https://www.google.com/sorry/*
@@ -20,7 +20,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.30.4';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.31.0';
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -510,6 +510,8 @@
     smartSortResetHorizonMin: 180, // 重置距离压力归一化基准（180 分钟 / 3 小时）
     smartSortIdleBonus: 40, // 无进行中会话（空闲账号）的组内优先加分
     sortModeStorageKey: '__GEMINI_AUTO_ALLOW_SORT_MODE_V1__',
+    panelViewModeStorageKey: '__GEMINI_AUTO_ALLOW_PANEL_VIEW_MODE_V1__',
+    statusFilterStorageKey: '__GEMINI_AUTO_ALLOW_STATUS_FILTER_V1__',
     weeklyCycleMs: 7 * 24 * 60 * 60 * 1000, // 周重置完整周期（7 天）
     weeklyPaceSafeBandPct: 10.0, // 周额度安全达标带上限（已达时间基准且超前不超过 10%）
     weeklyPaceUnderThresholdPct: 0.5, // 周额度欠用判定容差（落后基准超过 0.5% 提示防浪费）
@@ -900,8 +902,13 @@
   let autoPresetMetaEl = null;
   let autoPresetSwitchEl = null;
   let versionBadgeBtnEl = null;
+  let viewTabsBarEl = null;
+  let viewTabAccountBtnEl = null;
+  let viewTabStatusBtnEl = null;
   let accountsHeaderEl = null;
   let sortCycleBtnEl = null;
+  let sortMenuEl = null;
+  let sortMenuOpen = false;
   let accountsListEl = null;
   let tooltipEl = null;
   let activeHoverAccountIdx = null;
@@ -951,10 +958,120 @@
   let lastAccountRenderSignature = '';
 
   const SORT_MODES = [
-    { key: 'smart', label: '智能', title: '防浪费智能排序：优先快刷新且有余量的 5h 窗口，≤5m 视作满额略优先，周额非极端低不降权' },
-    { key: 'index', label: '账号', title: '按账号编号 #0, #1, #2... 升序排列' },
-    { key: 'five_hour', label: '5h', title: '按 5 小时剩余额度从高到低排列' },
-    { key: 'weekly', label: '周额', title: '按周剩余额度从高到低排列' },
+    {
+      key: 'smart',
+      label: '智能',
+      desc: '优先快刷新且有余量的 5h 窗口',
+      title: '防浪费智能排序：优先快刷新且有余量的 5h 窗口，≤5m 视作满额略优先，周额非极端低不降权',
+    },
+    {
+      key: 'index',
+      label: '账号',
+      desc: '按账号编号 #0, #1, #2... 升序',
+      title: '按账号编号 #0, #1, #2... 升序排列',
+    },
+    {
+      key: 'five_hour',
+      label: '5h',
+      desc: '按 5 小时剩余额度从高到低',
+      title: '按 5 小时剩余额度从高到低排列',
+    },
+    {
+      key: 'weekly',
+      label: '周额',
+      desc: '按周剩余额度从高到低',
+      title: '按周剩余额度从高到低排列',
+    },
+  ];
+
+  // 面板主视图模式：按账号分组 vs 按状态分类
+  const PANEL_VIEW_MODES = [
+    { key: 'account', label: '按账号', title: '按账号卡片与额度视图显示全部对话' },
+    { key: 'status', label: '按状态', title: '按对话当前状态分块展示，支持聚焦单一状态快速处理' },
+  ];
+
+  // 按状态视图的分类定义（按人工处理优先级由高到低排列）
+  const STATUS_VIEW_CATEGORIES = [
+    {
+      key: 'needs_user',
+      label: '待你处理',
+      icon: '✋',
+      color: '#fb923c',
+      bg: 'rgba(234, 88, 12, 0.14)',
+      border: 'rgba(251, 146, 60, 0.28)',
+    },
+    {
+      key: 'alert',
+      label: '异常阻塞',
+      icon: '⚠',
+      color: '#f59e0b',
+      bg: 'rgba(217, 119, 6, 0.14)',
+      border: 'rgba(245, 158, 11, 0.28)',
+    },
+    {
+      key: 'turn_stopped',
+      label: '本轮结束',
+      icon: '●',
+      color: '#f472b6',
+      bg: 'rgba(190, 24, 93, 0.14)',
+      border: 'rgba(244, 114, 182, 0.28)',
+    },
+    {
+      key: 'done',
+      label: '已完成',
+      icon: '✓',
+      color: '#60a5fa',
+      bg: 'rgba(37, 99, 235, 0.14)',
+      border: 'rgba(96, 165, 250, 0.28)',
+    },
+    {
+      key: 'running',
+      label: '进行中',
+      icon: '⚡',
+      color: '#34d399',
+      bg: 'rgba(16, 185, 129, 0.12)',
+      border: 'rgba(52, 211, 153, 0.26)',
+    },
+    {
+      key: 'waiting_subagent',
+      label: '等子任务',
+      icon: '⏳',
+      color: '#facc15',
+      bg: 'rgba(161, 98, 7, 0.14)',
+      border: 'rgba(250, 204, 21, 0.28)',
+    },
+    {
+      key: 'not_started',
+      label: '未开始',
+      icon: '○',
+      color: '#94a3b8',
+      bg: 'rgba(148, 163, 184, 0.11)',
+      border: 'rgba(148, 163, 184, 0.22)',
+    },
+    {
+      key: 'paused',
+      label: '已暂停',
+      icon: '⏸',
+      color: '#a1a1aa',
+      bg: 'rgba(113, 113, 122, 0.11)',
+      border: 'rgba(161, 161, 170, 0.22)',
+    },
+    {
+      key: 'sleeping',
+      label: '已节能',
+      icon: '🌙',
+      color: '#818cf8',
+      bg: 'rgba(99, 102, 241, 0.13)',
+      border: 'rgba(129, 140, 248, 0.24)',
+    },
+    {
+      key: 'retained_closed',
+      label: '已关留存',
+      icon: '↺',
+      color: '#71717a',
+      bg: 'rgba(113, 113, 122, 0.09)',
+      border: 'rgba(113, 113, 122, 0.2)',
+    },
   ];
 
   function readGmStorageRaw(key) {
@@ -999,6 +1116,58 @@
   }
 
   let accountSortMode = loadAccountSortMode();
+
+  function loadPanelViewMode() {
+    try {
+      const saved = localStorage.getItem(CONFIG.panelViewModeStorageKey);
+      if (PANEL_VIEW_MODES.some((m) => m.key === saved)) return saved;
+    } catch {}
+    const gmSaved = readGmStorageRaw(CONFIG.panelViewModeStorageKey);
+    if (PANEL_VIEW_MODES.some((m) => m.key === gmSaved)) {
+      try {
+        localStorage.setItem(CONFIG.panelViewModeStorageKey, gmSaved);
+      } catch {}
+      return gmSaved;
+    }
+    return 'account';
+  }
+
+  function savePanelViewMode(mode) {
+    try {
+      localStorage.setItem(CONFIG.panelViewModeStorageKey, mode);
+    } catch {}
+    writeGmStorageRaw(CONFIG.panelViewModeStorageKey, mode);
+  }
+
+  function isValidStatusFilterKey(key) {
+    return key === 'all' || STATUS_VIEW_CATEGORIES.some((c) => c.key === key);
+  }
+
+  function loadStatusFilter() {
+    try {
+      const saved = localStorage.getItem(CONFIG.statusFilterStorageKey);
+      if (isValidStatusFilterKey(saved)) return saved;
+    } catch {}
+    const gmSaved = readGmStorageRaw(CONFIG.statusFilterStorageKey);
+    if (isValidStatusFilterKey(gmSaved)) {
+      try {
+        localStorage.setItem(CONFIG.statusFilterStorageKey, gmSaved);
+      } catch {}
+      return gmSaved;
+    }
+    return 'all';
+  }
+
+  function saveStatusFilter(filterKey) {
+    try {
+      localStorage.setItem(CONFIG.statusFilterStorageKey, filterKey);
+    } catch {}
+    writeGmStorageRaw(CONFIG.statusFilterStorageKey, filterKey);
+  }
+
+  let panelViewMode = loadPanelViewMode();
+  let activeStatusFilter = loadStatusFilter();
+  const collapsedStatusCategories = new Set();
 
   function loadAutoPresetEnabled() {
     try {
@@ -2083,7 +2252,9 @@
       total: 0,
       running: 0,
       done: 0,
+      waiting_subagent: 0,
       needs_user: 0,
+      turn_stopped: 0,
       paused: 0,
       quota: 0,
       stuck: 0,
@@ -2103,6 +2274,48 @@
       }
     }
     return counts;
+  }
+
+  // 将单条会话记录映射到「按状态」视图的唯一分类键（独立区分未开始新对话与已暂停）
+  function getStatusViewCategoryKey(tab) {
+    const status = tab?.status || classifyTabRecord(tab);
+    const group = status?.group || 'paused';
+    if (group === 'needs_user') return 'needs_user';
+    if (group === 'stuck' || group === 'quota' || group === 'limit') return 'alert';
+    if (group === 'turn_stopped') return 'turn_stopped';
+    if (group === 'done') return 'done';
+    if (group === 'running') return 'running';
+    if (group === 'waiting_subagent') return 'waiting_subagent';
+    if (group === 'sleeping') return 'sleeping';
+    if (group === 'retained_closed') return 'retained_closed';
+    if (group === 'paused' && (tab?.isNewChat || isNewChatPage(tab?.path))) {
+      return 'not_started';
+    }
+    return 'paused';
+  }
+
+  // 按当前账号排序顺序收集所有活跃会话并归类到各状态分块
+  function groupTabsByStatusCategory(accounts, now = Date.now()) {
+    const bucketMap = new Map();
+    for (const cat of STATUS_VIEW_CATEGORIES) {
+      bucketMap.set(cat.key, []);
+    }
+    let totalCount = 0;
+    for (const acc of accounts) {
+      const accTabs = getActiveTabsForAccount(acc, now);
+      for (const tab of accTabs) {
+        const categoryKey = getStatusViewCategoryKey(tab);
+        const list = bucketMap.get(categoryKey) || bucketMap.get('paused');
+        list.push({ acc, tab, categoryKey });
+        totalCount += 1;
+      }
+    }
+    const buckets = STATUS_VIEW_CATEGORIES.map((cat) => ({
+      ...cat,
+      items: bucketMap.get(cat.key) || [],
+    }));
+    const byKey = new Map(buckets.map((b) => [b.key, b]));
+    return { totalCount, buckets, byKey };
   }
 
   function upsertCurrentTabHeartbeat(closing = false) {
@@ -3243,6 +3456,14 @@
       } else if (e.key === CONFIG.sortModeStorageKey) {
         accountSortMode = loadAccountSortMode();
         updateSortBarUI();
+        if (sortMenuOpen) renderSortDropdownMenu();
+        updateUsageUI(true);
+      } else if (e.key === CONFIG.panelViewModeStorageKey) {
+        panelViewMode = loadPanelViewMode();
+        updateViewTabsUI();
+        updateUsageUI(true);
+      } else if (e.key === CONFIG.statusFilterStorageKey) {
+        activeStatusFilter = loadStatusFilter();
         updateUsageUI(true);
       } else if (e.key === CONFIG.uiPosStorageKey) {
         syncUILayoutFromStorage();
@@ -5302,7 +5523,8 @@
       panelContainer?.remove?.();
       mobileBackdropEl?.remove?.();
       tooltipEl?.remove?.();
-      const staleRootNodes = document.querySelectorAll?.(`[${UI_ATTR}="root"], [${UI_ATTR}="backdrop"], [${UI_ATTR}="tooltip"]`) || [];
+      sortMenuEl?.remove?.();
+      const staleRootNodes = document.querySelectorAll?.(`[${UI_ATTR}="root"], [${UI_ATTR}="backdrop"], [${UI_ATTR}="tooltip"], [${UI_ATTR}="sort-menu"]`) || [];
       for (const node of staleRootNodes) {
         node.remove?.();
       }
@@ -5311,6 +5533,8 @@
     panelContainer = null;
     mobileBackdropEl = null;
     tooltipEl = null;
+    sortMenuEl = null;
+    sortMenuOpen = false;
 
     if (globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__?.instanceId === RUNTIME_INSTANCE_ID) {
       globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__ = null;
@@ -6860,6 +7084,7 @@
 
   function applyCollapsedVisual(isCollapsed) {
     hideTooltip();
+    closeSortDropdownMenu();
     if (isCollapsed) {
       selectedDetailAccountIdx = null;
     }
@@ -7526,11 +7751,193 @@
     }
   }
 
+  function updateViewTabsUI() {
+    const tabPairs = [
+      { key: 'account', el: viewTabAccountBtnEl },
+      { key: 'status', el: viewTabStatusBtnEl },
+    ];
+    for (const pair of tabPairs) {
+      if (!pair.el) continue;
+      const isActive = panelViewMode === pair.key;
+      pair.el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      pair.el.setAttribute('data-active', isActive ? '1' : '0');
+      Object.assign(pair.el.style, {
+        background: isActive ? 'rgba(255, 255, 255, 0.11)' : 'transparent',
+        color: isActive ? '#fafafa' : '#a1a1aa',
+        fontWeight: isActive ? '600' : '500',
+        boxShadow: isActive ? '0 1px 2px rgba(0, 0, 0, 0.28)' : 'none',
+      });
+    }
+  }
+
+  function setPanelViewMode(mode) {
+    if (!PANEL_VIEW_MODES.some((m) => m.key === mode)) return;
+    if (panelViewMode === mode) return;
+    panelViewMode = mode;
+    savePanelViewMode(mode);
+    hideTooltip();
+    closeSortDropdownMenu();
+    updateViewTabsUI();
+    updateUsageUI(true);
+    log(`面板视图已切换为: ${mode}`);
+  }
+
+  function setStatusFilter(filterKey) {
+    if (!isValidStatusFilterKey(filterKey)) return;
+    activeStatusFilter = filterKey;
+    saveStatusFilter(filterKey);
+    updateUsageUI(true);
+  }
+
   function updateSortBarUI() {
     if (!sortCycleBtnEl) return;
     const current = SORT_MODES.find((m) => m.key === accountSortMode) || SORT_MODES[0];
-    sortCycleBtnEl.textContent = `排序：${current.label} ▾`;
-    sortCycleBtnEl.title = `${current.title}（点击切换排序模式）`;
+    const arrow = sortMenuOpen ? '▴' : '▾';
+    sortCycleBtnEl.textContent = `排序：${current.label} ${arrow}`;
+    sortCycleBtnEl.title = `${current.title}（点击展开排序菜单）`;
+    sortCycleBtnEl.setAttribute('aria-expanded', sortMenuOpen ? 'true' : 'false');
+    sortCycleBtnEl.style.background = sortMenuOpen ? 'rgba(255, 255, 255, 0.1)' : 'transparent';
+    sortCycleBtnEl.style.color = sortMenuOpen ? '#fafafa' : '#a1a1aa';
+  }
+
+  function positionSortDropdownMenu() {
+    if (!sortMenuEl || !sortCycleBtnEl) return;
+    const btnRect =
+      typeof sortCycleBtnEl.getBoundingClientRect === 'function'
+        ? sortCycleBtnEl.getBoundingClientRect()
+        : { right: 300, bottom: 120, top: 96 };
+    const vp = getViewportSize();
+    const margin = 8;
+    const menuWidth = sortMenuEl.offsetWidth || 216;
+    const menuHeight = sortMenuEl.offsetHeight || 184;
+
+    let left = btnRect.right - menuWidth;
+    if (left < margin) left = margin;
+    if (left + menuWidth > vp.width - margin) {
+      left = Math.max(margin, vp.width - margin - menuWidth);
+    }
+
+    let top = btnRect.bottom + 4;
+    if (top + menuHeight > vp.height - margin && btnRect.top - menuHeight - 4 >= margin) {
+      top = btnRect.top - menuHeight - 4;
+    } else if (top + menuHeight > vp.height - margin) {
+      top = Math.max(margin, vp.height - margin - menuHeight);
+    }
+
+    sortMenuEl.style.left = `${Math.round(left)}px`;
+    sortMenuEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function renderSortDropdownMenu() {
+    if (!sortMenuEl) return;
+    clearChildren(sortMenuEl);
+
+    for (const mode of SORT_MODES) {
+      const isSelected = mode.key === accountSortMode;
+      const itemBtn = h(
+        'button',
+        {
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'stretch',
+          gap: '2px',
+          padding: '6px 8px',
+          border: 'none',
+          borderRadius: '6px',
+          background: isSelected ? 'rgba(59, 130, 246, 0.16)' : 'transparent',
+          color: isSelected ? '#93c5fd' : '#e4e4e7',
+          fontFamily: 'inherit',
+          textAlign: 'left',
+          cursor: 'pointer',
+          boxSizing: 'border-box',
+          transition: 'background 0.12s ease, color 0.12s ease',
+        },
+        [
+          h(
+            'div',
+            {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              fontSize: '11.5px',
+              fontWeight: isSelected ? '600' : '500',
+            },
+            [
+              h('span', null, mode.label),
+              h(
+                'span',
+                {
+                  fontSize: '11px',
+                  color: '#60a5fa',
+                  opacity: isSelected ? '1' : '0',
+                },
+                '✓'
+              ),
+            ]
+          ),
+          h(
+            'div',
+            {
+              fontSize: '10px',
+              color: isSelected ? '#bfdbfe' : '#71717a',
+              lineHeight: '1.35',
+            },
+            mode.desc || mode.title
+          ),
+        ],
+        {
+          type: 'button',
+          role: 'menuitemradio',
+          'aria-checked': isSelected ? 'true' : 'false',
+          'data-sort-mode': mode.key,
+          title: mode.title,
+        }
+      );
+
+      itemBtn.addEventListener('mouseenter', () => {
+        if (!isSelected) itemBtn.style.background = 'rgba(255, 255, 255, 0.07)';
+      });
+      itemBtn.addEventListener('mouseleave', () => {
+        itemBtn.style.background = isSelected ? 'rgba(59, 130, 246, 0.16)' : 'transparent';
+      });
+      itemBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setAccountSortMode(mode.key);
+        closeSortDropdownMenu();
+      });
+
+      sortMenuEl.appendChild(itemBtn);
+    }
+  }
+
+  function openSortDropdownMenu() {
+    if (!sortMenuEl || !sortCycleBtnEl) return;
+    hideTooltip();
+    sortMenuOpen = true;
+    renderSortDropdownMenu();
+    sortMenuEl.style.display = 'flex';
+    positionSortDropdownMenu();
+    updateSortBarUI();
+  }
+
+  function closeSortDropdownMenu() {
+    if (!sortMenuOpen && (!sortMenuEl || sortMenuEl.style.display === 'none')) return;
+    sortMenuOpen = false;
+    if (sortMenuEl) {
+      sortMenuEl.style.display = 'none';
+    }
+    updateSortBarUI();
+  }
+
+  function toggleSortDropdownMenu() {
+    if (sortMenuOpen) {
+      closeSortDropdownMenu();
+    } else {
+      openSortDropdownMenu();
+    }
   }
 
   function setAccountSortMode(mode) {
@@ -7538,6 +7945,7 @@
     accountSortMode = mode;
     saveAccountSortMode(mode);
     updateSortBarUI();
+    if (sortMenuOpen) renderSortDropdownMenu();
     updateUsageUI(true);
     log(`账号列表排序已切换为: ${mode}`);
   }
@@ -7547,6 +7955,450 @@
     const next = SORT_MODES[(idx + 1) % SORT_MODES.length];
     if (next) {
       setAccountSortMode(next.key);
+    }
+  }
+
+  // 渲染「按状态」视图：顶部状态筛选胶囊 + 分块状态卡片
+  function renderStatusViewInto(containerEl, accounts, curIdx, nowForTabs) {
+    const grouped = groupTabsByStatusCategory(accounts, nowForTabs);
+
+    // 顶部状态筛选胶囊栏（始终显示「全部」，并动态展示当前有对话或被选中的状态）
+    const filterBar = document.createElement('div');
+    filterBar.setAttribute(UI_ATTR, 'status-filter-bar');
+    Object.assign(filterBar.style, {
+      display: 'flex',
+      flexWrap: 'wrap',
+      gap: '4px',
+      padding: '1px 0 3px 0',
+      boxSizing: 'border-box',
+    });
+
+    const buildFilterPill = (key, label, count, dotColor = null) => {
+      const isSelected = activeStatusFilter === key;
+      const pillBtn = h(
+        'button',
+        {
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          height: '22px',
+          padding: '0 7px',
+          borderRadius: '999px',
+          border: isSelected
+            ? `1px solid ${dotColor || 'rgba(255, 255, 255, 0.35)'}`
+            : '1px solid rgba(255, 255, 255, 0.08)',
+          background: isSelected ? 'rgba(255, 255, 255, 0.13)' : 'rgba(255, 255, 255, 0.03)',
+          color: isSelected ? '#fafafa' : '#a1a1aa',
+          fontSize: '10px',
+          fontWeight: isSelected ? '600' : '500',
+          fontFamily: 'inherit',
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+          fontVariantNumeric: 'tabular-nums',
+          transition: 'background 0.12s ease, border-color 0.12s ease, color 0.12s ease',
+          WebkitTapHighlightColor: 'transparent',
+        },
+        [
+          dotColor
+            ? h('span', {
+                width: '5px',
+                height: '5px',
+                borderRadius: '50%',
+                background: dotColor,
+                flexShrink: '0',
+              })
+            : null,
+          h('span', null, label),
+          h(
+            'span',
+            {
+              color: isSelected ? '#e4e4e7' : '#71717a',
+              fontSize: '9.5px',
+            },
+            String(count)
+          ),
+        ],
+        {
+          type: 'button',
+          'data-status-filter': key,
+          'aria-pressed': isSelected ? 'true' : 'false',
+          title:
+            key === 'all'
+              ? '显示全部分类状态卡片'
+              : isSelected
+              ? '点击取消筛选，回到全部状态'
+              : `只看「${label}」状态的对话`,
+        }
+      );
+
+      pillBtn.addEventListener('mouseenter', () => {
+        if (!isSelected) {
+          pillBtn.style.background = 'rgba(255, 255, 255, 0.07)';
+          pillBtn.style.color = '#e4e4e7';
+        }
+      });
+      pillBtn.addEventListener('mouseleave', () => {
+        if (!isSelected) {
+          pillBtn.style.background = 'rgba(255, 255, 255, 0.03)';
+          pillBtn.style.color = '#a1a1aa';
+        }
+      });
+      pillBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (key === 'all') {
+          setStatusFilter('all');
+        } else {
+          setStatusFilter(activeStatusFilter === key ? 'all' : key);
+        }
+      });
+      return pillBtn;
+    };
+
+    filterBar.appendChild(buildFilterPill('all', '全部', grouped.totalCount, null));
+    for (const bucket of grouped.buckets) {
+      if (bucket.items.length > 0 || activeStatusFilter === bucket.key) {
+        filterBar.appendChild(
+          buildFilterPill(bucket.key, bucket.label, bucket.items.length, bucket.color)
+        );
+      }
+    }
+    containerEl.appendChild(filterBar);
+
+    const visibleBuckets =
+      activeStatusFilter === 'all'
+        ? grouped.buckets.filter((b) => b.items.length > 0)
+        : [grouped.byKey.get(activeStatusFilter)].filter((b) => b && b.items.length > 0);
+
+    if (visibleBuckets.length === 0) {
+      const selectedCat =
+        activeStatusFilter !== 'all' ? grouped.byKey.get(activeStatusFilter) : null;
+      const emptyCard = h(
+        'div',
+        {
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '14px 10px',
+          borderRadius: '8px',
+          background: 'rgba(255, 255, 255, 0.025)',
+          border: '1px solid rgba(255, 255, 255, 0.06)',
+          color: '#71717a',
+          fontSize: '11px',
+          textAlign: 'center',
+        },
+        [
+          h(
+            'span',
+            null,
+            selectedCat ? `当前没有「${selectedCat.label}」状态的对话` : '暂无活跃对话'
+          ),
+          selectedCat
+            ? (() => {
+                const resetBtn = h(
+                  'button',
+                  {
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '6px',
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    color: '#d4d4d8',
+                    fontSize: '10.5px',
+                    padding: '3px 9px',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                  },
+                  '查看全部状态',
+                  { type: 'button', 'data-status-filter': 'all' }
+                );
+                resetBtn.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                  setStatusFilter('all');
+                });
+                return resetBtn;
+              })()
+            : null,
+        ],
+        { [UI_ATTR]: 'status-empty' }
+      );
+      containerEl.appendChild(emptyCard);
+      return;
+    }
+
+    for (const bucket of visibleBuckets) {
+      const canCollapse = activeStatusFilter === 'all';
+      const isBucketCollapsed = canCollapse && collapsedStatusCategories.has(bucket.key);
+
+      const card = document.createElement('div');
+      card.setAttribute(UI_ATTR, `status-group-${bucket.key}`);
+      Object.assign(card.style, {
+        width: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '3px',
+        padding: '6px 8px',
+        borderRadius: '8px',
+        background: bucket.bg,
+        border: `1px solid ${bucket.border}`,
+        boxSizing: 'border-box',
+        userSelect: 'none',
+      });
+
+      const headerBtn = h(
+        'div',
+        {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '6px',
+          cursor: canCollapse ? 'pointer' : 'default',
+          padding: '0 2px 1px 2px',
+        },
+        [
+          h(
+            'div',
+            {
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              minWidth: '0',
+            },
+            [
+              h('span', {
+                width: '6px',
+                height: '6px',
+                borderRadius: '50%',
+                background: bucket.color,
+                flexShrink: '0',
+              }),
+              h(
+                'span',
+                {
+                  fontSize: '11px',
+                  fontWeight: '600',
+                  color: bucket.color,
+                },
+                bucket.label
+              ),
+              h(
+                'span',
+                {
+                  fontSize: '10px',
+                  color: '#a1a1aa',
+                  fontVariantNumeric: 'tabular-nums',
+                },
+                `· ${bucket.items.length}`
+              ),
+            ]
+          ),
+          canCollapse
+            ? h(
+                'span',
+                {
+                  fontSize: '10px',
+                  color: '#71717a',
+                  flexShrink: '0',
+                },
+                isBucketCollapsed ? '▸' : '▾'
+              )
+            : null,
+        ],
+        {
+          title: canCollapse
+            ? isBucketCollapsed
+              ? `展开「${bucket.label}」分组`
+              : `折叠「${bucket.label}」分组`
+            : `${bucket.label}（${bucket.items.length} 条对话）`,
+        }
+      );
+
+      if (canCollapse) {
+        headerBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (collapsedStatusCategories.has(bucket.key)) {
+            collapsedStatusCategories.delete(bucket.key);
+          } else {
+            collapsedStatusCategories.add(bucket.key);
+          }
+          updateUsageUI(true);
+        });
+      }
+      card.appendChild(headerBtn);
+
+      if (!isBucketCollapsed) {
+        const listWrap = document.createElement('div');
+        Object.assign(listWrap.style, {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '1.5px',
+          width: '100%',
+        });
+
+        for (const { acc, tab: t } of bucket.items) {
+          const apText = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
+          const dotColor = getStatusDotColor(t.status.group);
+          const isSleeping = t.status.group === 'sleeping';
+          const isRetainedClosed = t.status.group === 'retained_closed';
+          const isMutedTab = isSleeping || isRetainedClosed;
+          const isWarnStatus =
+            t.status.group === 'stuck' || t.status.group === 'quota' || t.status.group === 'limit';
+
+          let rightStatusLabel = '';
+          if (t.isCurrentTab) {
+            rightStatusLabel = '本页';
+          } else if (bucket.key === 'alert') {
+            rightStatusLabel = t.status.shortLabel;
+          } else if (bucket.key === 'running' && t.status.shortLabel !== '运行中') {
+            rightStatusLabel = t.status.shortLabel;
+          } else if (
+            (isSleeping || isRetainedClosed) &&
+            t.status.lastKnownLabel &&
+            t.status.lastKnownLabel !== '运行中'
+          ) {
+            rightStatusLabel = t.status.lastKnownLabel;
+          }
+
+          const rightNodes = rightStatusLabel
+            ? [
+                h(
+                  'span',
+                  {
+                    fontSize: '10px',
+                    color: isWarnStatus
+                      ? '#fcd34d'
+                      : t.isCurrentTab
+                      ? '#e4e4e7'
+                      : isSleeping
+                      ? '#a5b4fc'
+                      : '#71717a',
+                    flexShrink: '0',
+                    whiteSpace: 'nowrap',
+                  },
+                  rightStatusLabel
+                ),
+              ]
+            : [];
+
+          if (isMutedTab && !t.isCurrentTab) {
+            const dismissBtn = h(
+              'button',
+              {
+                border: 'none',
+                background: 'transparent',
+                color: '#71717a',
+                fontSize: '11px',
+                lineHeight: '1',
+                padding: '0 2px',
+                cursor: 'pointer',
+                flexShrink: '0',
+              },
+              '×',
+              { type: 'button', title: '清除该留存标签页记录' }
+            );
+            dismissBtn.addEventListener('mouseenter', () => {
+              dismissBtn.style.color = '#f87171';
+            });
+            dismissBtn.addEventListener('mouseleave', () => {
+              dismissBtn.style.color = '#71717a';
+            });
+            dismissBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              dismissAccountTab(acc.index, t.tabId);
+            });
+            rightNodes.push(dismissBtn);
+          }
+
+          const actionHint = t.isCurrentTab
+            ? ''
+            : isRetainedClosed
+            ? '（点击重新打开该对话）'
+            : isSleeping
+            ? '（浏览器节能中，点击尝试切换，若已关闭可点右侧 × 清除）'
+            : '（点击直接切换到该 Tab）';
+
+          const rowLine = h(
+            'div',
+            {
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              width: '100%',
+              padding: '2.5px 3px',
+              borderRadius: '4px',
+              cursor: t.isCurrentTab ? 'default' : 'pointer',
+              opacity: isRetainedClosed ? '0.78' : '1',
+              transition: 'color 0.14s ease, background 0.14s ease',
+              boxSizing: 'border-box',
+            },
+            [
+              h('span', {
+                width: '6px',
+                height: '6px',
+                borderRadius: '50%',
+                background: dotColor,
+                flexShrink: '0',
+              }),
+              h(
+                'span',
+                {
+                  fontSize: '9.5px',
+                  color: acc.index === curIdx ? '#cbd5e1' : '#71717a',
+                  fontWeight: acc.index === curIdx ? '600' : '500',
+                  flexShrink: '0',
+                  fontVariantNumeric: 'tabular-nums',
+                },
+                `#${acc.index}`
+              ),
+              h(
+                'span',
+                {
+                  flex: '1',
+                  fontSize: '10.5px',
+                  color: t.isCurrentTab ? '#fafafa' : isMutedTab ? '#94a3b8' : '#d4d4d8',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                },
+                `${t.title || '对话'}${apText}`
+              ),
+              ...rightNodes,
+            ],
+            {
+              title: `[账号 #${acc.index}] ${t.status.label} | ${t.title || '对话'}${
+                t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''
+              }${actionHint}`,
+            }
+          );
+
+          if (!t.isCurrentTab) {
+            rowLine.addEventListener('mouseenter', () => {
+              rowLine.style.background = 'rgba(255, 255, 255, 0.06)';
+              if (rowLine.children[2]) rowLine.children[2].style.color = '#fafafa';
+            });
+            rowLine.addEventListener('mouseleave', () => {
+              rowLine.style.background = 'transparent';
+              if (rowLine.children[2]) {
+                rowLine.children[2].style.color = isMutedTab ? '#94a3b8' : '#d4d4d8';
+              }
+            });
+            rowLine.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (isRetainedClosed) {
+                const fallbackUrl = getAppUrl(acc.index, acc.prefix);
+                const targetUrl = sanitizeGeminiUrl(t.url, fallbackUrl);
+                window.open(targetUrl, '_blank', 'noopener,noreferrer');
+              } else {
+                requestFocusTab(t.tabId);
+              }
+            });
+          }
+
+          listWrap.appendChild(rowLine);
+        }
+
+        card.appendChild(listWrap);
+      }
+
+      containerEl.appendChild(card);
     }
   }
 
@@ -7642,7 +8494,8 @@
         tabsSig,
       ].join('|');
     });
-    const nextSig = `${accountSortMode}::${pinnedSig}::` + sigParts.join(';;');
+    const collapsedSig = Array.from(collapsedStatusCategories).sort().join(',');
+    const nextSig = `${panelViewMode}::${activeStatusFilter}::${collapsedSig}::${accountSortMode}::${pinnedSig}::` + sigParts.join(';;');
 
     if (!forceRender && nextSig === lastAccountRenderSignature) {
       return;
@@ -7650,6 +8503,14 @@
     lastAccountRenderSignature = nextSig;
 
     clearChildren(accountsListEl);
+
+    if (panelViewMode === 'status') {
+      renderStatusViewInto(accountsListEl, accounts, curIdx, nowForTabs);
+      if (!uiLayoutState.collapsed && !isDraggingUI) {
+        window.requestAnimationFrame(() => applyUIPosition(false));
+      }
+      return;
+    }
 
     // 顶部置顶展示所有已钉住会话，方便跨账号一键跳转或重新打开
     if (pinnedEntries.length > 0) {
@@ -8242,6 +9103,7 @@
       startTop = rect.top;
       startLeft = rect.left;
       hideTooltip();
+      closeSortDropdownMenu();
 
       try {
         handleEl.setPointerCapture(pointerId);
@@ -8374,6 +9236,30 @@
     });
     document.body.appendChild(tip);
     tooltipEl = tip;
+
+    // 排序模式浮动下拉菜单（挂载至 body 避免被面板内部滚动裁切）
+    const sortMenu = document.createElement('div');
+    sortMenu.setAttribute(UI_ATTR, 'sort-menu');
+    sortMenu.setAttribute('role', 'menu');
+    Object.assign(sortMenu.style, {
+      position: 'fixed',
+      zIndex: '2147483647',
+      display: 'none',
+      flexDirection: 'column',
+      gap: '2px',
+      minWidth: '198px',
+      maxWidth: '248px',
+      padding: '4px',
+      borderRadius: '9px',
+      background: 'rgba(24, 24, 27, 0.98)',
+      backdropFilter: 'blur(12px)',
+      border: '1px solid rgba(255, 255, 255, 0.12)',
+      boxShadow: '0 12px 30px rgba(0, 0, 0, 0.56)',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      boxSizing: 'border-box',
+    });
+    document.body.appendChild(sortMenu);
+    sortMenuEl = sortMenu;
 
     // 1. 折叠态静默胶囊（整颗可拖、轻点展开）
     const pill = document.createElement('div');
@@ -8691,7 +9577,69 @@
     switchCard.appendChild(apRow.rowBtn);
     switchCard.appendChild(presetRow.rowBtn);
 
-    // 账号分区栏（左：纯文本计数；右：单按钮循环切换排序）
+    // 视图切换标签栏（按账号 / 按状态）
+    const viewTabsBar = document.createElement('div');
+    viewTabsBar.setAttribute(UI_ATTR, 'view-tabs-bar');
+    viewTabsBar.setAttribute('role', 'tablist');
+    Object.assign(viewTabsBar.style, {
+      display: 'grid',
+      gridTemplateColumns: '1fr 1fr',
+      gap: '3px',
+      padding: '3px',
+      borderRadius: '8px',
+      background: 'rgba(255, 255, 255, 0.035)',
+      border: '1px solid rgba(255, 255, 255, 0.06)',
+      boxSizing: 'border-box',
+    });
+
+    const buildViewTabBtn = (modeObj) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute(UI_ATTR, `view-tab-${modeObj.key}`);
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('data-view-mode', modeObj.key);
+      btn.textContent = modeObj.label;
+      btn.title = modeObj.title;
+      Object.assign(btn.style, {
+        height: '24px',
+        padding: '0 8px',
+        border: 'none',
+        borderRadius: '6px',
+        background: 'transparent',
+        color: '#a1a1aa',
+        fontSize: '11px',
+        fontWeight: '500',
+        fontFamily: 'inherit',
+        cursor: 'pointer',
+        transition: 'background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease',
+        userSelect: 'none',
+        WebkitTapHighlightColor: 'transparent',
+      });
+      btn.addEventListener('mouseenter', () => {
+        if (panelViewMode !== modeObj.key) {
+          btn.style.background = 'rgba(255, 255, 255, 0.05)';
+          btn.style.color = '#e4e4e7';
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (panelViewMode !== modeObj.key) {
+          btn.style.background = 'transparent';
+          btn.style.color = '#a1a1aa';
+        }
+      });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setPanelViewMode(modeObj.key);
+      });
+      return btn;
+    };
+
+    const viewTabAccountBtn = buildViewTabBtn(PANEL_VIEW_MODES[0]);
+    const viewTabStatusBtn = buildViewTabBtn(PANEL_VIEW_MODES[1]);
+    viewTabsBar.appendChild(viewTabAccountBtn);
+    viewTabsBar.appendChild(viewTabStatusBtn);
+
+    // 账号分区栏（左：纯文本计数；右：排序下拉菜单触发按钮）
     const sectionBar = document.createElement('div');
     Object.assign(sectionBar.style, {
       display: 'flex',
@@ -8715,6 +9663,8 @@
     const sortCycleBtn = document.createElement('button');
     sortCycleBtn.type = 'button';
     sortCycleBtn.setAttribute(UI_ATTR, 'sort-cycle-btn');
+    sortCycleBtn.setAttribute('aria-haspopup', 'menu');
+    sortCycleBtn.setAttribute('aria-expanded', 'false');
     Object.assign(sortCycleBtn.style, {
       border: 'none',
       background: 'transparent',
@@ -8730,10 +9680,21 @@
       userSelect: 'none',
       WebkitTapHighlightColor: 'transparent',
     });
-    bindGhostButtonHover(sortCycleBtn, 'rgba(255, 255, 255, 0.06)');
+    sortCycleBtn.addEventListener('mouseenter', () => {
+      if (!sortMenuOpen) {
+        sortCycleBtn.style.background = 'rgba(255, 255, 255, 0.06)';
+        sortCycleBtn.style.color = '#fafafa';
+      }
+    });
+    sortCycleBtn.addEventListener('mouseleave', () => {
+      if (!sortMenuOpen) {
+        sortCycleBtn.style.background = 'transparent';
+        sortCycleBtn.style.color = '#a1a1aa';
+      }
+    });
     sortCycleBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      cycleAccountSortMode();
+      toggleSortDropdownMenu();
     });
 
     sectionBar.appendChild(accSectionHeader);
@@ -8769,6 +9730,7 @@
 
     expanded.appendChild(headerBar);
     expanded.appendChild(switchCard);
+    expanded.appendChild(viewTabsBar);
     expanded.appendChild(sectionBar);
     expanded.appendChild(accList);
 
@@ -8792,6 +9754,7 @@
         const margin = CONFIG.snapEdgeMarginPx;
         isResizingUI = true;
         hideTooltip();
+        closeSortDropdownMenu();
 
         try {
           handleEl.setPointerCapture(pid);
@@ -8883,6 +9846,9 @@
     autoPresetMetaEl = presetRow.metaEl;
     autoPresetSwitchEl = presetRow.swEl;
     versionBadgeBtnEl = versionBadgeBtn;
+    viewTabsBarEl = viewTabsBar;
+    viewTabAccountBtnEl = viewTabAccountBtn;
+    viewTabStatusBtnEl = viewTabStatusBtn;
     accountsHeaderEl = accSectionHeader;
     sortCycleBtnEl = sortCycleBtn;
     accountsListEl = accList;
@@ -8913,13 +9879,34 @@
     });
 
     const handleViewportChange = () => {
+      closeSortDropdownMenu();
       applyUIPosition(uiLayoutState.collapsed);
     };
     addManagedListener(window, 'resize', handleViewportChange);
     if (window.visualViewport) {
       addManagedListener(window.visualViewport, 'resize', handleViewportChange);
     }
+    addManagedListener(expanded, 'scroll', () => {
+      if (sortMenuOpen) closeSortDropdownMenu();
+    });
+    addManagedListener(
+      document,
+      'pointerdown',
+      (e) => {
+        if (!sortMenuOpen) return;
+        const target = e.target;
+        if (sortMenuEl?.contains?.(target) || sortCycleBtnEl?.contains?.(target)) return;
+        closeSortDropdownMenu();
+      },
+      true
+    );
+    addManagedListener(document, 'keydown', (e) => {
+      if (sortMenuOpen && e.key === 'Escape') {
+        closeSortDropdownMenu();
+      }
+    });
 
+    updateViewTabsUI();
     updateSortBarUI();
     updateUsageUI(true);
     updateToggleUI();
@@ -9336,6 +10323,30 @@
       getActiveTabsForAccount,
       summarizeAllTabs,
       classifyTabRecord,
+      STATUS_VIEW_CATEGORIES,
+      PANEL_VIEW_MODES,
+      SORT_MODES,
+      getStatusViewCategoryKey,
+      groupTabsByStatusCategory,
+      loadPanelViewMode,
+      savePanelViewMode,
+      setPanelViewMode,
+      loadStatusFilter,
+      saveStatusFilter,
+      setStatusFilter,
+      setAccountSortMode,
+      openSortDropdownMenu,
+      closeSortDropdownMenu,
+      toggleSortDropdownMenu,
+      mountToggleUI,
+      updateUsageUI,
+      getPanelViewState: () => ({
+        panelViewMode,
+        activeStatusFilter,
+        accountSortMode,
+        sortMenuOpen,
+        collapsedStatusCategories: Array.from(collapsedStatusCategories),
+      }),
       getSortedRegisteredAccounts,
       countRunningSessionsForAccount,
       computeSmartAccountScore,
