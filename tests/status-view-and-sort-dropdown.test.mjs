@@ -437,10 +437,20 @@ test('排序按钮点击展开下拉菜单，选择模式后立即生效并关�
 
   api.mountToggleUI();
 
+  const container = findAll(body, (n) => n.getAttribute?.('data-gemini-auto-allow-ui') === 'container')[0];
   const sortBtn = findAll(body, (n) => n.getAttribute?.('data-gemini-auto-allow-ui') === 'sort-cycle-btn')[0];
   const sortMenu = findAll(body, (n) => n.getAttribute?.('data-gemini-auto-allow-ui') === 'sort-menu')[0];
+  assert.ok(container, '应挂载悬浮面板容器');
   assert.ok(sortBtn, '应渲染排序按钮');
   assert.ok(sortMenu, '应挂载排序下拉菜单');
+  assert.ok(
+    Number(sortMenu.style.zIndex) > Number(container.style.zIndex),
+    '排序下拉菜单的 z-index 必须严格高于悬浮面板容器，防止被面板遮挡'
+  );
+  assert.ok(
+    body.children.indexOf(sortMenu) > body.children.indexOf(container),
+    '排序下拉菜单在 document.body 中的挂载顺序必须位于悬浮面板容器之后'
+  );
   assert.equal(sortMenu.style.display, 'none', '初始状态下拉菜单应关闭');
 
   // 点击排序按钮展开下拉菜单
