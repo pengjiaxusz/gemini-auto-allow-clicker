@@ -538,11 +538,12 @@ test('场景 2A：未触发关闭事件的锁丢失、心跳超时、freeze 与 
     pathname: '/u/1/app/bfcache',
     tabId: 'tab-a1-bfcache',
   });
-  const msgCountBefore = env.broadcastMessages.length;
+  const tabClosedCountBefore = env.broadcastMessages.filter((m) => m && m.type === 'TAB_CLOSED').length;
   bfcacheEnv.api.handlePageClosing({ type: 'pagehide', persisted: true });
+  const tabClosedCountAfter = env.broadcastMessages.filter((m) => m && m.type === 'TAB_CLOSED').length;
   assert.equal(
-    env.broadcastMessages.length,
-    msgCountBefore,
+    tabClosedCountAfter,
+    tabClosedCountBefore,
     'pagehide(persisted=true) 属于 bfcache 挂起，不得广播 TAB_CLOSED'
   );
 

@@ -257,4 +257,80 @@ describe('原生子智能体运行指示器检测（TypeScript 模块）', () =>
 
     expect(detectActiveSubagentIndicator([document], UI_ATTR)).toBeNull();
   });
+
+  it('头部文案变更且 subagent-drawer 非空时，满足 processing-state-visible、空 markdown 与无状态行仍判定为等待子任务', () => {
+    document.body.innerHTML = `
+      <div class="conversation-container">
+        <user-query>/go 继续执行</user-query>
+        <model-response>
+          <spark-thinking-steps>
+            <div class="thinking-header clickable done">
+              <span aria-hidden="true" class="gds-body-l">Thinking process</span>
+            </div>
+            <div class="subagent-content">
+              <div class="subagent-main-line">智能体 1 Worker</div>
+              <div class="subagent-drawer"><p>正在运行测试并收集日志...</p></div>
+            </div>
+            <div class="subagent-content">
+              <div class="subagent-main-line">智能体 2 Reviewer</div>
+              <div class="subagent-drawer"><span>Analyzing diff</span></div>
+            </div>
+          </spark-thinking-steps>
+          <structured-content-container class="model-response-text has-thoughts processing-state-visible">
+            <message-content><div class="markdown"></div></message-content>
+          </structured-content-container>
+        </model-response>
+      </div>
+    `;
+
+    expect(detectActiveSubagentIndicator([document], UI_ATTR)).toEqual({
+      type: 'waiting_subagent',
+      source: 'native',
+      count: 2,
+      reason: '界面中断待同步（2 个子智能体运行中）',
+      interruptedPending: true,
+    });
+  });
+
+  it('subagent-drawer 非空但已有非空正文或本条自带已完成状态行时不误报', () => {
+    document.body.innerHTML = `
+      <div class="conversation-container">
+        <user-query>/go 继续执行</user-query>
+        <model-response>
+          <spark-thinking-steps>
+            <div class="subagent-content">
+              <div class="subagent-main-line">智能体 1 Worker</div>
+              <div class="subagent-drawer"><p>执行日志</p></div>
+            </div>
+          </spark-thinking-steps>
+          <structured-content-container class="model-response-text has-thoughts processing-state-visible">
+            <message-content><div class="markdown"><p>已完成全部任务。</p></div></message-content>
+          </structured-content-container>
+        </model-response>
+      </div>
+    `;
+    expect(detectActiveSubagentIndicator([document], UI_ATTR)).toBeNull();
+
+    document.body.innerHTML = `
+      <div class="conversation-container">
+        <user-query>/go 继续执行</user-query>
+        <model-response>
+          <spark-thinking-steps>
+            <div class="subagent-content">
+              <div class="subagent-main-line">智能体 1 Worker</div>
+              <div class="subagent-drawer"><p>执行日志</p></div>
+            </div>
+          </spark-thinking-steps>
+          <remy-subagents-status-row>
+            <div role="status" class="subagents-status-row">All subagents completed</div>
+          </remy-subagents-status-row>
+          <structured-content-container class="model-response-text has-thoughts processing-state-visible">
+            <message-content><div class="markdown"></div></message-content>
+          </structured-content-container>
+        </model-response>
+      </div>
+    `;
+    expect(detectActiveSubagentIndicator([document], UI_ATTR)).toBeNull();
+  });
 });
+

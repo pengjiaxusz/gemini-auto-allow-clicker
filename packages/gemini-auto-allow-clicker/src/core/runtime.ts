@@ -25,6 +25,10 @@ import {
   computeGoogleVerifyDeferMs as computeGoogleVerifyDeferMsCore,
   findBlockingGoogleVerifyTab as findBlockingGoogleVerifyTabCore,
 } from './refreshGuard';
+import {
+  createCrossTabSyncCoalescer,
+  extractRegistrySavedAtFast,
+} from './crossTabSync';
 import { mountWeeklyPacingBarElement } from '../ui/components/WeeklyPacingBar';
 import { renderGoogleVerifyBanner } from '../ui/components/GoogleVerifyBanner';
 
@@ -46,6 +50,7 @@ export function bootUserscript(): void {
   const managedIntervals = new Set();
   const managedTimeouts = new Set();
   const managedListeners = [];
+  const gmValueChangeListenerIds = [];
   const activeObservers = new Set();
   let restoreHistoryMethods = null;
 
@@ -1440,6 +1445,20 @@ export function bootUserscript(): void {
       localStorage.setItem(CONFIG.multiAccountStorageKey, serialized);
     } catch {}
     writeGmStorageRaw(CONFIG.multiAccountStorageKey, serialized);
+    try {
+      if (crossTabSyncCoalescer) {
+        crossTabSyncCoalescer.markAppliedSavedAt(payload.savedAt);
+      }
+    } catch {}
+    try {
+      if (tabFocusChannel && typeof tabFocusChannel.postMessage === 'function') {
+        tabFocusChannel.postMessage({
+          type: 'REGISTRY_UPDATED',
+          savedAt: payload.savedAt,
+          fromTabId: TAB_ID,
+        });
+      }
+    } catch {}
   }
 
 
@@ -3478,10 +3497,60 @@ export function bootUserscript(): void {
     }
   }
 
+  function syncCurrentAccountUsageFromRegistry() {
+    const reg = readAccountRegistry();
+    const curAcc = reg.accounts?.[String(getAccountIndex())];
+    if (curAcc && curAcc.updatedAt && (!usageState.updatedAt || curAcc.updatedAt > usageState.updatedAt)) {
+      usageState.tier = curAcc.tier || '';
+      usageState.fiveHourUsedPct = curAcc.fiveHourUsedPct ?? null;
+      usageState.fiveHourRemaining = curAcc.fiveHourRemaining ?? null;
+      usageState.fiveHourResetUtc = curAcc.fiveHourResetUtc ?? null;
+      usageState.fiveHourRaw = curAcc.fiveHourRaw ?? null;
+      usageState.weeklyUsedPct = curAcc.weeklyUsedPct ?? null;
+      usageState.weeklyRemaining = curAcc.weeklyRemaining ?? null;
+      usageState.weeklyResetUtc = curAcc.weeklyResetUtc ?? null;
+      usageState.weeklyRaw = curAcc.weeklyRaw ?? null;
+      usageState.updatedAt = curAcc.updatedAt;
+      usageState.error = curAcc.error || null;
+      usageState.source = curAcc.source || '';
+    }
+  }
+
+  const crossTabSyncCoalescer = createCrossTabSyncCoalescer({
+    debounceMs: 80,
+    setTimer: (fn, ms) => window.setTimeout(() => {
+      if (runtimeDisposed) return;
+      fn();
+    }, ms),
+    clearTimer: (id) => window.clearTimeout(id),
+    onFlush: (event) => {
+      if (runtimeDisposed) return;
+      const prevSynced = lastSyncedGmRegistrySavedAt;
+      if (event.savedAt > lastSyncedGmRegistrySavedAt) {
+        lastSyncedGmRegistrySavedAt = event.savedAt;
+      }
+      if (event.force || event.savedAt === 0 || event.savedAt > prevSynced) {
+        syncCurrentAccountUsageFromRegistry();
+        syncUILayoutFromStorage();
+        updateUsageUI(true);
+        updateCollapsedPillUI();
+      }
+    },
+  });
+
   if (tabFocusChannel) {
     addManagedListener(tabFocusChannel, 'message', (e) => {
       if (runtimeDisposed) return;
       const data = e.data;
+      if (data && data.type === 'REGISTRY_UPDATED') {
+        if (data.fromTabId && data.fromTabId === TAB_ID) return;
+        crossTabSyncCoalescer.notify({
+          source: 'broadcast',
+          savedAt: Number(data.savedAt) || 0,
+          force: false,
+        });
+        return;
+      }
       if (data && data.type === 'TAB_CLOSED') {
         managedSetTimeout(() => {
           void reconcileLiveTabsWithLocks(true);
@@ -3531,26 +3600,15 @@ export function bootUserscript(): void {
           }
         } catch {}
       } else if (e.key === CONFIG.pinnedSessionsStorageKey || e.key === CONFIG.nonChatTabsStorageKey) {
-        updateUsageUI(true);
+        crossTabSyncCoalescer.notify({ source: 'storage', force: true });
       } else if (e.key === CONFIG.multiAccountStorageKey) {
-        // 同步本账号最新数据（若有其他同账号 Tab 刷新了数据）
-        const reg = readAccountRegistry();
-        const curAcc = reg.accounts?.[String(getAccountIndex())];
-        if (curAcc && curAcc.updatedAt && (!usageState.updatedAt || curAcc.updatedAt > usageState.updatedAt)) {
-          usageState.tier = curAcc.tier || '';
-          usageState.fiveHourUsedPct = curAcc.fiveHourUsedPct ?? null;
-          usageState.fiveHourRemaining = curAcc.fiveHourRemaining ?? null;
-          usageState.fiveHourResetUtc = curAcc.fiveHourResetUtc ?? null;
-          usageState.fiveHourRaw = curAcc.fiveHourRaw ?? null;
-          usageState.weeklyUsedPct = curAcc.weeklyUsedPct ?? null;
-          usageState.weeklyRemaining = curAcc.weeklyRemaining ?? null;
-          usageState.weeklyResetUtc = curAcc.weeklyResetUtc ?? null;
-          usageState.weeklyRaw = curAcc.weeklyRaw ?? null;
-          usageState.updatedAt = curAcc.updatedAt;
-          usageState.error = curAcc.error || null;
-          usageState.source = curAcc.source || '';
-        }
-        updateUsageUI(true);
+        // 同步本账号最新数据（按 savedAt 经合并器去重防抖，避免同一次更新被多路通道重复解析重绘）
+        const nextSavedAt = extractRegistrySavedAtFast(e.newValue);
+        crossTabSyncCoalescer.notify({
+          source: 'storage',
+          savedAt: nextSavedAt,
+          force: nextSavedAt === 0,
+        });
       } else if (e.key === CONFIG.tabFocusStorageKey && e.newValue) {
         try {
           handleIncomingFocusRequest(JSON.parse(e.newValue));
@@ -3560,14 +3618,14 @@ export function bootUserscript(): void {
         accountSortOrder = loadAccountSortOrder(accountSortMode);
         updateSortBarUI();
         if (sortMenuOpen) renderSortDropdownMenu();
-        updateUsageUI(true);
+        crossTabSyncCoalescer.notify({ source: 'storage', force: true });
       } else if (e.key === CONFIG.panelViewModeStorageKey) {
         panelViewMode = loadPanelViewMode();
         updateViewTabsUI();
-        updateUsageUI(true);
+        crossTabSyncCoalescer.notify({ source: 'storage', force: true });
       } else if (e.key === CONFIG.statusFilterStorageKey) {
         activeStatusFilter = loadStatusFilter();
-        updateUsageUI(true);
+        crossTabSyncCoalescer.notify({ source: 'storage', force: true });
       } else if (e.key === CONFIG.uiPosStorageKey) {
         syncUILayoutFromStorage();
 
@@ -3583,7 +3641,7 @@ export function bootUserscript(): void {
     humanOrBlocked: /^AUTOPILOT_(?:BLOCKED_HUMAN|BLOCKED(?:_[A-Z0-9_]+)?|HUMAN(?:_[A-Z0-9_]+)?)(?:\s*:\s*(.+))?$/i,
     done: /^(?:【\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*】|\[\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*\]|AUTOPILOT_DONE(?:\s*[:：]\s*.+)?)$/i,
     turnDone: /^(?:【\s*(?:已完成|本轮完成|turn-done|done)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:已完成|本轮完成|turn-done|done)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
-    waitingSubagent: /^(?:【\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
+    waitingSubagent: /^(?:【\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running|WAITING_FOR_SUBAGENTS)(?:\s*[：:-]\s*(.+?))?\s*】|\[\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running|WAITING_FOR_SUBAGENTS)(?:\s*[：:-]\s*(.+?))?\s*\]|WAITING_FOR_SUBAGENTS(?:\s*[：:-]\s*(.+))?)$/i,
     needsUser: /^(?:【\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
   };
 
@@ -3839,7 +3897,19 @@ export function bootUserscript(): void {
       const contentSelectors = ['message-content .markdown', 'message-content', '.model-response-text'];
       for (let i = turns.length - 1; i >= 0; i--) {
         const turnEl = turns[i];
+        let hasContentPlaceholder = false;
         for (const contentSel of contentSelectors) {
+          if (typeof turnEl.querySelectorAll === 'function') {
+            const matchedPlaceholders = turnEl.querySelectorAll(contentSel);
+            for (const placeholder of matchedPlaceholders) {
+              if (!isElementVisibleForResponse(placeholder)) continue;
+              if (placeholder.closest?.(`[${UI_ATTR}]`)) continue;
+              if (placeholder.closest?.('user-query, [data-message-author-role="user"]')) continue;
+              if (isThoughtElement(placeholder)) continue;
+              hasContentPlaceholder = true;
+              break;
+            }
+          }
           const blocks = collectLeafContentTexts(turnEl, contentSel);
           if (blocks.length > 0) {
             const combinedText = blocks.map((b) => b.text).join('\n').trim();
@@ -3848,7 +3918,24 @@ export function bootUserscript(): void {
             }
           }
         }
-        const fallbackText = extractReadableNodeText(turnEl);
+        // 存在正文占位节点但内容全为空时（如挂起态/思考中），禁止 fallback 抓取思考步骤或子智能体日志
+        if (hasContentPlaceholder) continue;
+        // 无正文占位节点时，排除思考容器、插件 UI 与子智能体抽屉后再读取兜底文本
+        let fallbackText = '';
+        if (typeof turnEl.cloneNode === 'function') {
+          const clone = turnEl.cloneNode(true);
+          if (clone && typeof clone.querySelectorAll === 'function') {
+            const excluded = clone.querySelectorAll(
+              `${THOUGHT_CONTAINER_SELECTOR}, [${UI_ATTR}], .subagent-drawer, .subagent-content`,
+            );
+            for (const node of excluded) {
+              node.remove?.();
+            }
+          }
+          fallbackText = extractReadableNodeText(clone);
+        } else if (!turnEl.querySelector?.(THOUGHT_CONTAINER_SELECTOR)) {
+          fallbackText = extractReadableNodeText(turnEl);
+        }
         if (fallbackText) {
           return { count: turns.length, el: turnEl, text: fallbackText };
         }
@@ -3931,7 +4018,12 @@ export function bootUserscript(): void {
         return {
           type: 'waiting_subagent',
           fingerprint: '',
-          reason: (mWaitingSubagent[1] || mWaitingSubagent[2] || '后台子任务仍在运行').trim(),
+          reason: (
+            mWaitingSubagent[1] ||
+            mWaitingSubagent[2] ||
+            mWaitingSubagent[3] ||
+            '后台子任务仍在运行'
+          ).trim(),
           rawLine: cleaned,
           heuristic: false,
         };
@@ -5617,6 +5709,19 @@ export function bootUserscript(): void {
     }
     managedListeners.length = 0;
 
+    if (gmValueChangeListenerIds.length > 0 && typeof GM_removeValueChangeListener === 'function') {
+      for (const listenerId of gmValueChangeListenerIds) {
+        try {
+          GM_removeValueChangeListener(listenerId);
+        } catch {}
+      }
+    }
+    gmValueChangeListenerIds.length = 0;
+
+    try {
+      crossTabSyncCoalescer.dispose();
+    } catch {}
+
     if (tabFocusChannel) {
       try {
         tabFocusChannel.close();
@@ -6644,12 +6749,14 @@ export function bootUserscript(): void {
     const { hasActiveBlockingDialog } = scanAndDismissBlockingDialogs(candidates);
     if (hasActiveBlockingDialog) {
       clearStuckWatch('检测到可关闭的休息提示弹窗');
+      syncCurrentTabStatusIfChanged();
       return;
     }
 
     const { hasActiveAllowButton } = scanAndClickAllowButtons(candidates);
     if (hasActiveAllowButton) {
       clearStuckWatch('检测到可点击或待点击的允许按钮');
+      syncCurrentTabStatusIfChanged();
       return;
     }
 
@@ -9995,17 +10102,21 @@ export function bootUserscript(): void {
   let rafProbeScheduledAt = 0;
   let tabBackgroundedByRaf = false;
   let lastTabActivatedAt = 0;
+  let lastTabUiSyncAt = 0;
 
   function handleTabActivated(source = 'visibilitychange') {
     const now = Date.now();
+    // 面板与跨源状态读取使用 150ms 轻量防抖，快速切页立即可见最新状态
+    if (now - lastTabUiSyncAt >= 150) {
+      lastTabUiSyncAt = now;
+      syncUILayoutFromStorage();
+      upsertCurrentTabHeartbeat(false);
+      void reconcileLiveTabsWithLocks(true);
+      updateUsageUI(true);
+    }
+
     if (now - lastTabActivatedAt < 1500) return;
     lastTabActivatedAt = now;
-
-    // 切回前台时同步最新的共享位置/折叠状态、心跳与多账号额度
-    syncUILayoutFromStorage();
-    upsertCurrentTabHeartbeat(false);
-    void reconcileLiveTabsWithLocks(true);
-    updateUsageUI(true);
 
     if (!IS_TOP || !CONFIG.enableAutoRefresh || !enabled || !isChatPage()) return;
     if (refreshMode === 'quota_wait') return;
@@ -10275,15 +10386,78 @@ export function bootUserscript(): void {
 
   function syncCrossOriginStateFromGm(forceRender = false) {
     try {
-      const gmReg = parseAccountRegistryRaw(readGmStorageRaw(CONFIG.multiAccountStorageKey));
-      const gmSavedAt = Number(gmReg?.savedAt) || 0;
-      if (forceRender || gmSavedAt > lastSyncedGmRegistrySavedAt) {
-        lastSyncedGmRegistrySavedAt = Math.max(lastSyncedGmRegistrySavedAt, gmSavedAt);
-        syncUILayoutFromStorage();
-        updateUsageUI(true);
-        updateCollapsedPillUI();
+      const gmRaw = readGmStorageRaw(CONFIG.multiAccountStorageKey);
+      const gmSavedAt = extractRegistrySavedAtFast(gmRaw);
+      if (forceRender) {
+        crossTabSyncCoalescer.notify({
+          source: 'poll',
+          savedAt: gmSavedAt,
+          force: true,
+        });
+        return;
+      }
+      if (gmSavedAt > lastSyncedGmRegistrySavedAt) {
+        crossTabSyncCoalescer.notify({
+          source: 'poll',
+          savedAt: gmSavedAt,
+          force: false,
+        });
       }
     } catch {}
+  }
+
+  function registerGmValueChangeListeners() {
+    if (typeof GM_addValueChangeListener !== 'function') return false;
+    const watchedKeys = [
+      CONFIG.multiAccountStorageKey,
+      CONFIG.nonChatTabsStorageKey,
+      CONFIG.pinnedSessionsStorageKey,
+      CONFIG.sortModeStorageKey,
+      CONFIG.sortOrderStorageKey,
+      CONFIG.panelViewModeStorageKey,
+      CONFIG.statusFilterStorageKey,
+      CONFIG.uiPosStorageKey,
+    ];
+    let registeredAny = false;
+    for (const key of watchedKeys) {
+      if (!key) continue;
+      try {
+        const listenerId = GM_addValueChangeListener(key, (name, _oldValue, newValue, remote) => {
+          if (runtimeDisposed || remote !== true) return;
+          if (name === CONFIG.multiAccountStorageKey) {
+            const rawStr = typeof newValue === 'string' ? newValue : '';
+            const nextSavedAt = extractRegistrySavedAtFast(rawStr);
+            crossTabSyncCoalescer.notify({
+              source: 'gm',
+              savedAt: nextSavedAt,
+              force: nextSavedAt === 0,
+            });
+          } else if (name === CONFIG.sortModeStorageKey || name === CONFIG.sortOrderStorageKey) {
+            accountSortMode = loadAccountSortMode();
+            accountSortOrder = loadAccountSortOrder(accountSortMode);
+            updateSortBarUI();
+            if (sortMenuOpen) renderSortDropdownMenu();
+            crossTabSyncCoalescer.notify({ source: 'gm', force: true });
+          } else if (name === CONFIG.panelViewModeStorageKey) {
+            panelViewMode = loadPanelViewMode();
+            updateViewTabsUI();
+            crossTabSyncCoalescer.notify({ source: 'gm', force: true });
+          } else if (name === CONFIG.statusFilterStorageKey) {
+            activeStatusFilter = loadStatusFilter();
+            crossTabSyncCoalescer.notify({ source: 'gm', force: true });
+          } else if (name === CONFIG.uiPosStorageKey) {
+            syncUILayoutFromStorage();
+          } else {
+            crossTabSyncCoalescer.notify({ source: 'gm', force: true });
+          }
+        });
+        if (typeof listenerId === 'number' || typeof listenerId === 'string') {
+          gmValueChangeListenerIds.push(listenerId);
+        }
+        registeredAny = true;
+      } catch {}
+    }
+    return registeredAny;
   }
 
   function init() {
@@ -10301,6 +10475,8 @@ export function bootUserscript(): void {
       version: SCRIPT_VERSION,
       dispose: disposeCurrentRuntime,
     };
+
+    const hasGmPushListener = registerGmValueChangeListeners();
 
     if (IS_GOOGLE_SORRY) {
       initGoogleSorryAutoRecovery();
@@ -10326,10 +10502,12 @@ export function bootUserscript(): void {
       });
       managedSetInterval(() => {
         upsertCurrentTabHeartbeat(false);
+      }, 5000);
+      managedSetInterval(() => {
         if (!getRealTabHidden()) {
           syncCrossOriginStateFromGm(false);
         }
-      }, 2500);
+      }, hasGmPushListener ? 12000 : 2500);
       return;
     }
 
@@ -10352,14 +10530,14 @@ export function bootUserscript(): void {
     startUsageAndRegistryLoop();
     announceCurrentVersion();
 
-    // 跨源状态同步：及时感知 www.google.com/sorry 验证页写入的共享 GM 状态
+    // 跨源状态同步：优先由 GM_addValueChangeListener 事件驱动推送，兜底轮询在可用时降频至 12000ms
     addManagedListener(window, 'focus', () => syncCrossOriginStateFromGm(true));
     addManagedListener(document, 'visibilitychange', () => {
       if (!getRealTabHidden()) syncCrossOriginStateFromGm(true);
     });
     managedSetInterval(() => {
       if (!getRealTabHidden()) syncCrossOriginStateFromGm(false);
-    }, 3000);
+    }, hasGmPushListener ? 12000 : 3000);
 
     scheduleScan();
     managedSetInterval(() => {

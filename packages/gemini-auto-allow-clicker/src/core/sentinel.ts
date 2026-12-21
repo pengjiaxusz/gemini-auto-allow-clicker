@@ -20,6 +20,8 @@ export const SENTINEL_PATTERNS = {
   waitingSubagent: [
     /^[\[【]\s*等待子任务(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/,
     /^[\[【]\s*WAITING\s+SUBAGENT(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/i,
+    /^[\[【]\s*WAITING_FOR_SUBAGENTS(?:\s*[:：-]\s*([^\r\n\]】]+))?\s*[\]】]$/i,
+    /^WAITING_FOR_SUBAGENTS(?:\s*[:：-]\s*(.+))?$/i,
   ],
   needsUser: [
     /^[\[【]\s*待人工(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/,
