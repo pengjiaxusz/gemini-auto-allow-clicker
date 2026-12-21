@@ -14,6 +14,9 @@ import {
   matchNativeSubagentRunningText as matchNativeSubagentRunningTextCore,
 } from './subagent';
 import { parseLastLineSentinel as parseLastLineSentinelCore } from './sentinel';
+import { evaluateWeeklyPacingCore } from './pacing';
+import { mountWeeklyPacingBarElement } from '../ui/components/WeeklyPacingBar';
+import { renderGoogleVerifyBanner } from '../ui/components/GoogleVerifyBanner';
 
 export function bootUserscript(): void {
   // 保留核心模块引用，便于运行时与单测共享同一实现
@@ -82,12 +85,44 @@ export function bootUserscript(): void {
     return null;
   }
 
-  function initGoogleSorryAutoRecovery() {
-    if (window.self !== window.top) return;
-    const continueUrl = extractGeminiContinueUrl();
-    if (!continueUrl) return;
+  const IS_GOOGLE_SORRY = isGoogleSorryPage();
+  const SORRY_CONTINUE_URL = IS_GOOGLE_SORRY ? extractGeminiContinueUrl() : null;
+  if (IS_GOOGLE_SORRY && !SORRY_CONTINUE_URL) {
+    return;
+  }
 
-    // 1. 持有 Web Lock，防止 Chromium / Edge 对后台 /sorry 标签页执行 Page Freezing
+  let sorryVerifyState = null;
+  let verifyBannerHostEl = null;
+
+  function formatVerifyCountdown(ms) {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, '0')}`;
+  }
+
+  function refreshGoogleVerifyBannerUI() {
+    if (!verifyBannerHostEl) return;
+    if (!sorryVerifyState) {
+      renderGoogleVerifyBanner(verifyBannerHostEl, null);
+      return;
+    }
+    const rem = Math.max(0, sorryVerifyState.targetAt - Date.now());
+    renderGoogleVerifyBanner(verifyBannerHostEl, {
+      attempts: sorryVerifyState.attempts,
+      paused: sorryVerifyState.paused,
+      navigating: sorryVerifyState.navigating,
+      countdownText: formatVerifyCountdown(rem),
+      onJumpNow: () => sorryVerifyState.triggerJump('手动点击立即跳回'),
+      onTogglePause: () => sorryVerifyState.togglePause(),
+    });
+  }
+
+  function initGoogleSorryAutoRecovery() {
+    if (window.self !== window.top || !SORRY_CONTINUE_URL) return;
+    const continueUrl = SORRY_CONTINUE_URL;
+
+    // 1. 持有 Web Lock，防止浏览器对后台 /sorry 标签页执行冻结
     try {
       if (navigator.locks && typeof navigator.locks.request === 'function') {
         const lockName = `__gemini_sorry_keepalive__:${Date.now()}_${Math.random()
@@ -122,190 +157,71 @@ export function bootUserscript(): void {
     const baseSec = BACKOFF_STEPS_SEC[Math.min(attempts - 1, BACKOFF_STEPS_SEC.length - 1)];
     const jitterSec = Math.floor(Math.random() * (attempts <= 1 ? 20 : 35));
     const totalWaitMs = (baseSec + jitterSec) * 1000;
-    let targetAt = Date.now() + totalWaitMs;
-    let paused = false;
-    let navigating = false;
     let tickTimerId = null;
     let retryTimerId = null;
-    let statusEl = null;
 
-    const formatSec = (ms) => {
-      const s = Math.max(0, Math.ceil(ms / 1000));
-      const m = Math.floor(s / 60);
-      const rem = s % 60;
-      return `${m}:${String(rem).padStart(2, '0')}`;
-    };
-
-    const triggerJump = (reason = '倒计时结束') => {
-      if (navigating) return;
-      navigating = true;
-      if (tickTimerId !== null) {
-        window.clearInterval(tickTimerId);
-        tickTimerId = null;
-      }
-      if (statusEl) {
-        statusEl.textContent = '正在跳回 Gemini 对话页...';
-      }
-      console.log(`[Gemini Auto Allow] /sorry 页触发跳回（${reason}）: ${continueUrl}`);
-      window.location.replace(continueUrl);
-
-      // 兜底：若后台网络极端超时导致 25s 后仍停留在本页，再尝试一次跳转
-      retryTimerId = window.setTimeout(() => {
-        navigating = false;
-        if (paused) return;
-        console.warn('[Gemini Auto Allow] /sorry 页首次跳回超时未完成，执行兜底重试');
-        window.location.assign(continueUrl);
-      }, NAV_RETRY_TIMEOUT_MS);
-    };
-
-    const tick = () => {
-      if (navigating) return;
-      if (paused) {
-        if (statusEl) {
-          statusEl.textContent = '已暂停自动跳回（可手动完成验证或点击立即跳回）';
+    const state = {
+      active: true,
+      continueUrl,
+      attempts,
+      paused: false,
+      navigating: false,
+      targetAt: Date.now() + totalWaitMs,
+      triggerJump(reason = '倒计时结束') {
+        if (state.navigating) return;
+        state.navigating = true;
+        if (tickTimerId !== null) {
+          window.clearInterval(tickTimerId);
+          tickTimerId = null;
         }
-        return;
-      }
-      const rem = targetAt - Date.now();
-      if (rem <= 0) {
-        triggerJump('退避倒计时结束');
-        return;
-      }
-      if (statusEl) {
-        statusEl.textContent = `将于 ${formatSec(rem)} 后自动跳回 Gemini`;
-      }
-    };
+        refreshGoogleVerifyBannerUI();
+        console.log(`[Gemini Auto Allow] /sorry 页触发跳回（${reason}）: ${continueUrl}`);
+        window.location.replace(continueUrl);
 
-    // 2. 与 UI 解耦，在 document-start 阶段立刻启动倒计时
-    tick();
-    tickTimerId = window.setInterval(tick, 1000);
-
-    const mountOverlay = () => {
-      if (!document.body || document.getElementById('__gemini_sorry_recovery_box__')) return;
-      const box = document.createElement('div');
-      box.id = '__gemini_sorry_recovery_box__';
-      Object.assign(box.style, {
-        position: 'fixed',
-        top: '16px',
-        right: '16px',
-        zIndex: '2147483647',
-        width: '280px',
-        padding: '12px 14px',
-        borderRadius: '12px',
-        background: 'rgba(15, 23, 42, 0.94)',
-        color: '#f8fafc',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-        fontSize: '12px',
-        lineHeight: '1.45',
-        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.4)',
-        border: '1px solid rgba(56, 189, 248, 0.45)',
-      });
-
-      const title = document.createElement('div');
-      title.textContent = `Gemini 验证页自动恢复（第 ${attempts} 次）`;
-      Object.assign(title.style, { fontWeight: '700', fontSize: '13px', marginBottom: '6px' });
-
-      statusEl = document.createElement('div');
-      statusEl.style.color = '#bae6fd';
-      statusEl.style.marginBottom = '6px';
-
-      let shortPath = continueUrl;
-      try {
-        const u = new URL(continueUrl);
-        shortPath = u.pathname + u.search;
-      } catch {}
-      const targetInfo = document.createElement('div');
-      targetInfo.textContent = `目标：${shortPath}`;
-      Object.assign(targetInfo.style, {
-        fontSize: '11px',
-        color: '#94a3b8',
-        marginBottom: '10px',
-        wordBreak: 'break-all',
-      });
-
-      const btnRow = document.createElement('div');
-      Object.assign(btnRow.style, { display: 'flex', gap: '8px' });
-
-      const jumpNowBtn = document.createElement('button');
-      jumpNowBtn.type = 'button';
-      jumpNowBtn.textContent = '立即跳回';
-      Object.assign(jumpNowBtn.style, {
-        flex: '1',
-        padding: '6px 8px',
-        borderRadius: '8px',
-        border: 'none',
-        background: '#2563eb',
-        color: '#fff',
-        fontWeight: '600',
-        fontSize: '12px',
-        cursor: 'pointer',
-      });
-      jumpNowBtn.addEventListener('click', () => {
-        if (retryTimerId !== null) window.clearTimeout(retryTimerId);
-        navigating = false;
-        triggerJump('手动点击立即跳回');
-      });
-
-      const pauseBtn = document.createElement('button');
-      pauseBtn.type = 'button';
-      pauseBtn.textContent = '暂停';
-      Object.assign(pauseBtn.style, {
-        flex: '1',
-        padding: '6px 8px',
-        borderRadius: '8px',
-        border: 'none',
-        background: '#475569',
-        color: '#fff',
-        fontWeight: '600',
-        fontSize: '12px',
-        cursor: 'pointer',
-      });
-      pauseBtn.addEventListener('click', () => {
-        paused = !paused;
-        if (paused) {
+        retryTimerId = window.setTimeout(() => {
+          state.navigating = false;
+          if (state.paused) return;
+          console.warn('[Gemini Auto Allow] /sorry 页首次跳回超时未完成，执行兜底重试');
+          window.location.assign(continueUrl);
+        }, NAV_RETRY_TIMEOUT_MS);
+      },
+      togglePause() {
+        state.paused = !state.paused;
+        if (state.paused) {
           if (retryTimerId !== null) {
             window.clearTimeout(retryTimerId);
             retryTimerId = null;
           }
-          navigating = false;
+          state.navigating = false;
         } else {
-          targetAt = Date.now() + 60 * 1000;
+          state.targetAt = Date.now() + 60 * 1000;
           if (tickTimerId === null) {
-            tickTimerId = window.setInterval(tick, 1000);
+            tickTimerId = managedSetInterval(tick, 1000);
           }
         }
-        pauseBtn.textContent = paused ? '恢复倒计时' : '暂停';
-        pauseBtn.style.background = paused ? '#0f766e' : '#475569';
-        tick();
-      });
+        refreshGoogleVerifyBannerUI();
+        upsertCurrentTabHeartbeat(false);
+        updateUsageUI(true);
+        updateCollapsedPillUI();
+      },
+    };
+    sorryVerifyState = state;
 
-      btnRow.appendChild(jumpNowBtn);
-      btnRow.appendChild(pauseBtn);
-      box.appendChild(title);
-      box.appendChild(statusEl);
-      box.appendChild(targetInfo);
-      box.appendChild(btnRow);
-      document.body.appendChild(box);
-
-      tick();
+    const tick = () => {
+      if (state.navigating) return;
+      if (!state.paused && state.targetAt - Date.now() <= 0) {
+        state.triggerJump('退避倒计时结束');
+        return;
+      }
+      refreshGoogleVerifyBannerUI();
     };
 
+    tickTimerId = managedSetInterval(tick, 1000);
     console.log(
       `[Gemini Auto Allow] 检测到 Google /sorry 验证页（第 ${attempts} 次），将在 ${Math.round(
         totalWaitMs / 1000
-      )}s 后自动跳回: ${continueUrl}`
+      )}s 后自动跳回并已接入统一助手面板: ${continueUrl}`
     );
-
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', mountOverlay, { once: true });
-    } else {
-      mountOverlay();
-    }
-  }
-
-  if (isGoogleSorryPage()) {
-    initGoogleSorryAutoRecovery();
-    return;
   }
 
   // 保留原生可见性 getter，用于脚本内部感知真实的 Tab 切换（不影响对外伪装）
@@ -523,6 +439,8 @@ export function bootUserscript(): void {
     weeklyPaceSafeBandPct: 10.0, // 周额度安全达标带上限（已达时间基准且超前不超过 10%）
     weeklyPaceUnderThresholdPct: 0.5, // 周额度欠用判定容差（落后基准超过 0.5% 提示防浪费）
     weeklyPaceBarHeightPx: 5, // 账号卡片内周节奏分段进度条高度
+    fiveHourCycleMs: 5 * 60 * 60 * 1000, // 5 小时限额刷新周期
+    fiveHourMaxWeeklySharePct: 10, // 无原始积分时单个 5h 窗口最多可消耗的周额度占比估算（%）
     usageQuerySignature: '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=',
     usageQueryVariables: {
       g1Request: {
@@ -680,6 +598,11 @@ export function bootUserscript(): void {
   };
 
   function getCurrentPathname() {
+    if (IS_GOOGLE_SORRY && SORRY_CONTINUE_URL) {
+      try {
+        return new URL(SORRY_CONTINUE_URL).pathname || '';
+      } catch {}
+    }
     try {
       const topWin = window.top || window;
       return topWin.location.pathname || '';
@@ -1935,6 +1858,21 @@ export function bootUserscript(): void {
   }
 
   function getCleanTabTitle() {
+    if (IS_GOOGLE_SORRY && SORRY_CONTINUE_URL) {
+      try {
+        const normTarget = normalizePinnedSessionUrl(SORRY_CONTINUE_URL);
+        const reg = readAccountRegistry();
+        const acc = reg?.accounts?.[String(getAccountIndex())];
+        if (acc && acc.tabs) {
+          for (const t of Object.values(acc.tabs)) {
+            if (t && normalizePinnedSessionUrl(t.url) === normTarget && t.title && t.title !== '谷歌人机验证') {
+              return t.title;
+            }
+          }
+        }
+      } catch {}
+      return '谷歌人机验证';
+    }
     try {
       const raw = String(document.title || '')
         .replace(/^\s*(?:Google\s+)?Gemini\s*[-–—|·:]\s*/i, '')
@@ -1953,6 +1891,9 @@ export function bootUserscript(): void {
   }
 
   function getCurrentTabUrl() {
+    if (IS_GOOGLE_SORRY && SORRY_CONTINUE_URL) {
+      return SORRY_CONTINUE_URL.slice(0, 300);
+    }
     try {
       const origin = String(window.location.origin || '');
       const path = String(window.location.pathname || '');
@@ -1979,7 +1920,10 @@ export function bootUserscript(): void {
       autopilotEnabled: Boolean(autopilotEnabled),
       autopilotStatus: String(autopilotStatus || 'idle'),
       autopilotCount: Number(autopilotCount) || 0,
-      refreshMode: String(refreshMode || 'normal'),
+      refreshMode: IS_GOOGLE_SORRY ? 'google_verify' : String(refreshMode || 'normal'),
+      verifyTargetAt: IS_GOOGLE_SORRY && sorryVerifyState ? sorryVerifyState.targetAt : null,
+      verifyPaused: IS_GOOGLE_SORRY && sorryVerifyState ? Boolean(sorryVerifyState.paused) : false,
+      verifyAttempts: IS_GOOGLE_SORRY && sorryVerifyState ? sorryVerifyState.attempts : 0,
       generating: Boolean(generating),
       pendingAllow: Boolean(pendingAllow),
       quotaResetLabel: String(quotaResetLabel || ''),
@@ -2016,6 +1960,7 @@ export function bootUserscript(): void {
     if (tab.refreshMode === 'quota_wait') {
       return tab.quotaResetLabel ? `限额(${tab.quotaResetLabel})` : '限额';
     }
+    if (tab.refreshMode === 'google_verify') return '谷歌验证';
     if (tab.refreshMode === 'stuck_watch') return '卡住';
     if (tab.autopilotStatus === 'limit_reached') return '达上限';
     if (tab.generating) return '生成中';
@@ -2061,6 +2006,24 @@ export function bootUserscript(): void {
           : '浏览器节能休眠/挂起中（可能仍保留在标签栏）',
         color: '#a5b4fc',
         bg: 'rgba(99, 102, 241, 0.24)',
+      };
+    }
+    if (tab.refreshMode === 'google_verify') {
+      let suffix = '';
+      if (tab.verifyPaused) {
+        suffix = '·暂停';
+      } else if (typeof tab.verifyTargetAt === 'number' && tab.verifyTargetAt > Date.now()) {
+        suffix = ` ${formatVerifyCountdown(tab.verifyTargetAt - Date.now())}`;
+      }
+      return {
+        group: 'google_verify',
+        icon: '🛡',
+        shortLabel: `谷歌验证${suffix}`,
+        label: tab.verifyPaused
+          ? '谷歌人机验证中（自动跳回已暂停）'
+          : `谷歌人机验证中${suffix ? `（${suffix.trim()} 后自动跳回）` : ''}`,
+        color: '#fdba74',
+        bg: 'rgba(234, 88, 12, 0.34)',
       };
     }
     if (tab.isNewChat || isNewChatPage(tab.path)) {
@@ -2265,6 +2228,7 @@ export function bootUserscript(): void {
       paused: 0,
       quota: 0,
       stuck: 0,
+      google_verify: 0,
       limit: 0,
       sleeping: 0,
       retained_closed: 0,
@@ -2288,7 +2252,7 @@ export function bootUserscript(): void {
     const status = tab?.status || classifyTabRecord(tab);
     const group = status?.group || 'paused';
     if (group === 'needs_user') return 'needs_user';
-    if (group === 'stuck' || group === 'quota' || group === 'limit') return 'alert';
+    if (group === 'stuck' || group === 'quota' || group === 'limit' || group === 'google_verify') return 'alert';
     if (group === 'turn_stopped') return 'turn_stopped';
     if (group === 'done') return 'done';
     if (group === 'running') return 'running';
@@ -2392,7 +2356,20 @@ export function bootUserscript(): void {
       }
       const snap = buildCurrentTabSnapshot(now);
       lastTabSnapshotSig = getTabSnapshotSig(snap);
-      acc.tabs[TAB_ID] = snap;
+      if (!IS_GOOGLE_SORRY && snap.url) {
+      const curNorm = normalizePinnedSessionUrl(snap.url);
+      for (const [otherId, otherTab] of Object.entries(acc.tabs)) {
+        if (
+          otherId !== TAB_ID &&
+          otherTab &&
+          otherTab.refreshMode === 'google_verify' &&
+          normalizePinnedSessionUrl(otherTab.url) === curNorm
+        ) {
+          delete acc.tabs[otherId];
+        }
+      }
+    }
+    acc.tabs[TAB_ID] = snap;
       if (isChatPage()) {
         upsertNonChatTabOverlay(key, TAB_ID, null);
       } else {
@@ -6037,223 +6014,14 @@ export function bootUserscript(): void {
     };
   }
 
-  // 计算周额度连续时间基准与分段节奏进度（基于剩余量坐标系：左 0% 耗尽 -> 右 100% 满额）
+  // 计算周额度连续时间基准、5h 限额不可跑完必浪费红区与分段节奏进度
   function evaluateWeeklyPacing(accData = usageState, now = Date.now()) {
-    const usedPct = accData?.weeklyUsedPct;
-    const resetUtc = accData?.weeklyResetUtc;
-    const emptyResult = {
-      available: false,
-      zone: 'none',
-      statusText: '无节奏数据',
-      advice: '',
-      expectedUsedPct: null,
-      expectedRemPct: null,
-      actualUsedPct: null,
-      actualRemPct: null,
-      deltaPct: null,
-      deltaDays: null,
-      safeBandPct: CONFIG.weeklyPaceSafeBandPct,
-      idealRemPct: 0,
-      safeStartPct: 0,
-      safeWidthPct: 0,
-      baseFillWidthPct: 0,
-      underSurplusStartPct: 0,
-      underSurplusWidthPct: 0,
-      overDeficitStartPct: 0,
-      overDeficitWidthPct: 0,
-    };
-    if (typeof usedPct !== 'number' || Number.isNaN(usedPct) || !resetUtc) {
-      return emptyResult;
-    }
-
-    const resetMs = new Date(resetUtc).getTime();
-    if (Number.isNaN(resetMs)) {
-      return emptyResult;
-    }
-
-    const remMs = Math.max(0, Math.min(CONFIG.weeklyCycleMs, resetMs - now));
-    const remRatio = remMs / CONFIG.weeklyCycleMs;
-    const expectedRemPct = Math.max(0, Math.min(100, remRatio * 100));
-    const expectedUsedPct = Math.max(0, Math.min(100, 100 - expectedRemPct));
-    const actualUsedPct = Math.max(0, Math.min(100, usedPct));
-    const actualRemPct = Math.max(0, Math.min(100, 100 - actualUsedPct));
-    // 正值表示消耗快于时间基准（超前/剩余偏少），负值表示消耗慢于时间基准（欠用/剩余偏多）
-    const deltaPct = actualUsedPct - expectedUsedPct;
-    const dayPct = 100 / 7;
-    const deltaDays = deltaPct / dayPct;
-    const safeBandPct = CONFIG.weeklyPaceSafeBandPct;
-
-    let zone = 'safe';
-    let statusText = '节奏安全';
-    let advice = '';
-
-    if (actualRemPct <= 1.5) {
-      zone = 'depleted';
-      statusText = '周额耗尽';
-      advice = '本周额度几乎归零，等待重置';
-    } else if (deltaPct < -CONFIG.weeklyPaceUnderThresholdPct) {
-      zone = 'under';
-      const lagAbs = Math.abs(deltaPct);
-      statusText = lagAbs >= 10 ? '欠用较多·防浪费' : '欠用·可优先跑';
-      advice = `剩余比时间基准多 ${lagAbs.toFixed(1)}%（约 ${(lagAbs / dayPct).toFixed(2)} 天），建议优先分配任务防浪费`;
-    } else if (deltaPct <= safeBandPct) {
-      zone = 'safe';
-      statusText = '节奏安全';
-      const headRoom = Math.max(0, safeBandPct - deltaPct);
-      advice = `已达消耗基准，距离透支警戒线还有 ${headRoom.toFixed(1)}% 安全缓冲`;
-    } else {
-      zone = 'over';
-      const overAmt = deltaPct - safeBandPct;
-      statusText = overAmt >= 10 ? '超支偏快·减速' : '略超安全带';
-      advice = `剩余低于安全下限 ${overAmt.toFixed(1)}%，建议减速避免后半周掉并行`;
-    }
-
-    // 剩余量进度条分段几何（0% 在左，100% 在右，时间基准游标随时间从右向左推进）
-    const idealRemPct = expectedRemPct;
-    const safeStartPct = Math.max(0, idealRemPct - safeBandPct);
-    const safeWidthPct = Math.max(0, idealRemPct - safeStartPct);
-    const baseFillWidthPct = zone === 'under' ? idealRemPct : actualRemPct;
-    const underSurplusStartPct = idealRemPct;
-    const underSurplusWidthPct = zone === 'under' ? Math.max(0, actualRemPct - idealRemPct) : 0;
-    const overDeficitStartPct = actualRemPct;
-    const overDeficitWidthPct =
-      zone === 'over' || zone === 'depleted' ? Math.max(0, safeStartPct - actualRemPct) : 0;
-
-    return {
-      available: true,
-      zone,
-      statusText,
-      advice,
-      expectedUsedPct,
-      expectedRemPct,
-      actualUsedPct,
-      actualRemPct,
-      deltaPct,
-      deltaDays,
-      safeBandPct,
-      idealRemPct,
-      safeStartPct,
-      safeWidthPct,
-      baseFillWidthPct,
-      underSurplusStartPct,
-      underSurplusWidthPct,
-      overDeficitStartPct,
-      overDeficitWidthPct,
-    };
+    return evaluateWeeklyPacingCore(accData, CONFIG, now);
   }
 
-  // 构建基于剩余量的单色纹理周节奏分段进度条（纯净贴合原生静默暗色风格）
+  // 使用 Preact 组件渲染周额度分段节奏进度条（含最前端必浪费红区与调亮的超跑安全线）
   function buildWeeklyPacingBar(pacing) {
-    if (!pacing || !pacing.available) return null;
-
-    const barH = CONFIG.weeklyPaceBarHeightPx;
-    const paceSummary =
-      pacing.zone === 'under'
-        ? `多剩 ${Math.abs(pacing.deltaPct).toFixed(1)}%`
-        : pacing.zone === 'over'
-        ? `超支 ${Math.abs(pacing.deltaPct).toFixed(1)}%`
-        : `达标`;
-    const titleText = `周节奏：${pacing.statusText}｜当前剩余 ${pacing.actualRemPct.toFixed(1)}% / 基准剩余 ${pacing.expectedRemPct.toFixed(1)}%（${paceSummary}）`;
-
-    const trackChildren = [
-      // 安全达标带淡色凹槽（位于时间基准线左侧：[基准-安全带, 基准]）
-      h('div', {
-        position: 'absolute',
-        top: '0',
-        bottom: '0',
-        left: `${pacing.safeStartPct.toFixed(2)}%`,
-        width: `${pacing.safeWidthPct.toFixed(2)}%`,
-        background: 'rgba(255, 255, 255, 0.06)',
-        borderLeft: '1px dashed rgba(255, 255, 255, 0.24)',
-        boxSizing: 'border-box',
-      }),
-      // 实际剩余基段（落入安全带内略微提亮，其余保持静默灰白）
-      h('div', {
-        position: 'absolute',
-        top: '0',
-        bottom: '0',
-        left: '0',
-        width: `${pacing.baseFillWidthPct.toFixed(2)}%`,
-        background:
-          pacing.zone === 'safe'
-            ? 'rgba(255, 255, 255, 0.52)'
-            : 'rgba(255, 255, 255, 0.34)',
-      }),
-    ];
-
-    // 欠用多余剩余段：超出时间基准右侧的浅琥珀斜纹，提示该段剩余不用将浪费
-    if (pacing.underSurplusWidthPct > 0.3) {
-      trackChildren.push(
-        h('div', {
-          position: 'absolute',
-          top: '0',
-          bottom: '0',
-          left: `${pacing.underSurplusStartPct.toFixed(2)}%`,
-          width: `${pacing.underSurplusWidthPct.toFixed(2)}%`,
-          backgroundImage:
-            'repeating-linear-gradient(-45deg, rgba(250, 204, 21, 0.32), rgba(250, 204, 21, 0.32) 2.5px, transparent 2.5px, transparent 5px)',
-          borderTop: '1px solid rgba(250, 204, 21, 0.25)',
-          borderBottom: '1px solid rgba(250, 204, 21, 0.25)',
-          boxSizing: 'border-box',
-        })
-      );
-    }
-
-    // 超支透支缺口：剩余低于安全带下限时的低饱和珊瑚红斜纹，提示减速保并行
-    if (pacing.overDeficitWidthPct > 0.3) {
-      trackChildren.push(
-        h('div', {
-          position: 'absolute',
-          top: '0',
-          bottom: '0',
-          left: `${pacing.overDeficitStartPct.toFixed(2)}%`,
-          width: `${pacing.overDeficitWidthPct.toFixed(2)}%`,
-          backgroundImage:
-            'repeating-linear-gradient(45deg, rgba(248, 113, 113, 0.78), rgba(248, 113, 113, 0.78) 3px, rgba(248, 113, 113, 0.42) 3px, rgba(248, 113, 113, 0.42) 6px)',
-        })
-      );
-    }
-
-    const trackEl = h(
-      'div',
-      {
-        position: 'relative',
-        width: '100%',
-        height: `${barH}px`,
-        borderRadius: '999px',
-        background: 'rgba(255, 255, 255, 0.065)',
-        overflow: 'hidden',
-      },
-      trackChildren
-    );
-
-    // 实时时间基准游标（剩余量视角：随时间从右向左移动）
-    const cursorEl = h('div', {
-      position: 'absolute',
-      top: '0',
-      left: `calc(${pacing.idealRemPct.toFixed(2)}% - 0.75px)`,
-      width: '1.5px',
-      height: `${barH + 4}px`,
-      background: 'rgba(255, 255, 255, 0.92)',
-      borderRadius: '1px',
-      pointerEvents: 'none',
-    });
-
-    return h(
-      'div',
-      {
-        position: 'relative',
-        width: '100%',
-        padding: '2px 0',
-        marginTop: '1px',
-        boxSizing: 'border-box',
-      },
-      [trackEl, cursorEl],
-      {
-        [UI_ATTR]: 'weekly-pace-bar',
-        title: titleText,
-      }
-    );
+    return mountWeeklyPacingBarElement(pacing, CONFIG.weeklyPaceBarHeightPx, UI_ATTR);
   }
 
   function h(tag, styleObj = null, children = null, attrs = null) {
@@ -6942,6 +6710,8 @@ export function bootUserscript(): void {
         return '#c084fc';
       case 'stuck':
         return '#f59e0b';
+      case 'google_verify':
+        return '#fb923c';
       case 'limit':
         return '#f87171';
       case 'sleeping':
@@ -9597,9 +9367,14 @@ export function bootUserscript(): void {
       setAutoPresetEnabled(!autoPresetEnabled);
     });
 
+    verifyBannerHostEl = document.createElement('div');
+    verifyBannerHostEl.setAttribute(UI_ATTR, 'verify-banner-host');
+    verifyBannerHostEl.style.display = 'none';
+    switchCard.appendChild(verifyBannerHostEl);
     switchCard.appendChild(autoRow.rowBtn);
     switchCard.appendChild(apRow.rowBtn);
     switchCard.appendChild(presetRow.rowBtn);
+    refreshGoogleVerifyBannerUI();
 
     // 视图切换标签栏（按账号 / 按状态）
     const viewTabsBar = document.createElement('div');
@@ -10274,8 +10049,22 @@ export function bootUserscript(): void {
     }, CONFIG.usageRefreshIntervalMs);
   }
 
-  function init() {
+  let lastSyncedGmRegistrySavedAt = 0;
 
+  function syncCrossOriginStateFromGm(forceRender = false) {
+    try {
+      const gmReg = parseAccountRegistryRaw(readGmStorageRaw(CONFIG.multiAccountStorageKey));
+      const gmSavedAt = Number(gmReg?.savedAt) || 0;
+      if (forceRender || gmSavedAt > lastSyncedGmRegistrySavedAt) {
+        lastSyncedGmRegistrySavedAt = Math.max(lastSyncedGmRegistrySavedAt, gmSavedAt);
+        syncUILayoutFromStorage();
+        updateUsageUI(true);
+        updateCollapsedPillUI();
+      }
+    } catch {}
+  }
+
+  function init() {
     // 防御：若页面上存在旧版残留实例，先执行卸载再接管
     if (
       globalThis.__GEMINI_AUTO_ALLOW_ACTIVE_RUNTIME__ &&
@@ -10290,6 +10079,37 @@ export function bootUserscript(): void {
       version: SCRIPT_VERSION,
       dispose: disposeCurrentRuntime,
     };
+
+    if (IS_GOOGLE_SORRY) {
+      initGoogleSorryAutoRecovery();
+      hydrateUsageStateFromRegistry();
+      try {
+        mountToggleUI();
+      } catch (err) {
+        console.error('[Gemini Auto Allow] /sorry 页挂载统一悬浮 UI 异常:', err);
+      }
+      try {
+        registerShortcutsAndMenu();
+      } catch {}
+      upsertCurrentTabHeartbeat(false);
+      refreshGoogleVerifyBannerUI();
+      updateUsageUI(true);
+      updateCollapsedPillUI();
+
+      addManagedListener(window, 'pagehide', handlePageClosing);
+      addManagedListener(window, 'beforeunload', handlePageClosing);
+      addManagedListener(window, 'focus', () => syncCrossOriginStateFromGm(true));
+      addManagedListener(document, 'visibilitychange', () => {
+        if (!getRealTabHidden()) syncCrossOriginStateFromGm(true);
+      });
+      managedSetInterval(() => {
+        upsertCurrentTabHeartbeat(false);
+        if (!getRealTabHidden()) {
+          syncCrossOriginStateFromGm(false);
+        }
+      }, 2500);
+      return;
+    }
 
     hydrateUsageStateFromRegistry();
     installRouteChangeListeners();
@@ -10309,6 +10129,15 @@ export function bootUserscript(): void {
     startAutoRefreshLoop();
     startUsageAndRegistryLoop();
     announceCurrentVersion();
+
+    // 跨源状态同步：及时感知 www.google.com/sorry 验证页写入的共享 GM 状态
+    addManagedListener(window, 'focus', () => syncCrossOriginStateFromGm(true));
+    addManagedListener(document, 'visibilitychange', () => {
+      if (!getRealTabHidden()) syncCrossOriginStateFromGm(true);
+    });
+    managedSetInterval(() => {
+      if (!getRealTabHidden()) syncCrossOriginStateFromGm(false);
+    }, 3000);
 
     scheduleScan();
     managedSetInterval(() => {
