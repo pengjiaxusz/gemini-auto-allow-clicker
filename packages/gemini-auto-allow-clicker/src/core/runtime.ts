@@ -32,6 +32,18 @@ import {
 } from './crossTabSync';
 import { mountWeeklyPacingBarElement } from '../ui/components/WeeklyPacingBar';
 import { renderGoogleVerifyBanner } from '../ui/components/GoogleVerifyBanner';
+import {
+  buildBusPromptForTask as buildBusPromptForTaskCore,
+  buildQuotaSnapshotPayload as buildQuotaSnapshotPayloadCore,
+  computeQuotaSnapshotFingerprint as computeQuotaSnapshotFingerprintCore,
+  encodeUtf8Base64 as encodeUtf8Base64Core,
+  extractEtagFromHeaders as extractEtagFromHeadersCore,
+  normalizeAgentBusConfig as normalizeAgentBusConfigCore,
+  parseGitHubContentsJson as parseGitHubContentsJsonCore,
+  resolvePreferredAccountIndex as resolvePreferredAccountIndexCore,
+  selectBestTargetTab as selectBestTargetTabCore,
+  shouldClaimLeaderLease as shouldClaimLeaderLeaseCore,
+} from './agentBus';
 
 export function bootUserscript(): void {
   // 保留核心模块引用，便于运行时与单测共享同一实现
@@ -500,6 +512,12 @@ export function bootUserscript(): void {
 
     // ===== 新对话自动预设切换（语言无关：任务模式 + Neon 模型） =====
     autoPresetStorageKey: '__GEMINI_AUTO_ALLOW_AUTO_PRESET_V1__',
+    // ===== Agent Bus 跨账号信号总线与按额度派单 =====
+    agentBusConfigStorageKey: '__GEMINI_AUTO_ALLOW_AGENT_BUS_CONFIG_V1__',
+    agentBusLeaseStorageKey: '__GEMINI_AUTO_ALLOW_AGENT_BUS_LEASE_V1__',
+    agentBusDispatchStorageKey: '__GEMINI_AUTO_ALLOW_AGENT_BUS_DISPATCH_V1__',
+    agentBusStateStorageKey: '__GEMINI_AUTO_ALLOW_AGENT_BUS_STATE_V1__',
+    agentBusFailoverStorageKey: '__GEMINI_AUTO_ALLOW_AGENT_BUS_FAILOVER_V1__',
     autoPresetTaskDataValue: '40', // 任务模式分段按钮的语言无关 data-value 枚举值
     autoPresetChatDataValue: '0', // 对话模式分段按钮的语言无关 data-value 枚举值
     autoPresetTaskJslogPrefix: '370080;', // 任务模式按钮的语言无关 jslog 标识前缀
@@ -6401,6 +6419,7 @@ export function bootUserscript(): void {
     if (!isChatPage()) return;
     clearAllPendingClicks('检测到用量限额提示');
     cancelPendingAutopilot('检测到用量限额提示');
+    triggerAgentBusFailoverIfActive('当前账号触发 5h/周用量限额');
     pendingStuckCandidate = null;
     const now = Date.now();
     if (parsedTime.hasExactTime && parsedTime.targetMs) {
@@ -10029,6 +10048,381 @@ export function bootUserscript(): void {
     window.requestAnimationFrame(() => applyUIPosition(uiLayoutState.collapsed));
   }
 
+  // ===== Agent Bus 本地调度网关（Leader 轮询 + 跨 Tab 派单 + 额度同步 + 故障转移） =====
+  let activeAgentBusTask = null;
+  let lastHandledBusDispatchId = '';
+  let agentBusPollInFlight = false;
+  let agentBusLastQuotaSyncAt = 0;
+  let agentBusLastQuotaFingerprint = '';
+
+  function readAgentBusJsonValue(key, fallback) {
+    try {
+      const raw = readGmOrLocal(key, null);
+      if (!raw) return fallback;
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeAgentBusJsonValue(key, obj) {
+    try {
+      writeGmOrLocal(key, JSON.stringify(obj));
+    } catch {}
+  }
+
+  function loadAgentBusConfig() {
+    return normalizeAgentBusConfigCore(readAgentBusJsonValue(CONFIG.agentBusConfigStorageKey, null));
+  }
+
+  function saveAgentBusConfig(nextPartial) {
+    const prev = readAgentBusJsonValue(CONFIG.agentBusConfigStorageKey, {}) || {};
+    const merged = { ...prev, ...nextPartial };
+    writeAgentBusJsonValue(CONFIG.agentBusConfigStorageKey, merged);
+    return normalizeAgentBusConfigCore(merged);
+  }
+
+  function gmFetchGitHub(method, url, token, extraHeaders = {}, bodyObj = null) {
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        resolve({ status: 0, responseText: '', responseHeaders: '', error: 'no_gm_xhr' });
+        return;
+      }
+      const headers = {
+        Accept: 'application/vnd.github+json',
+        ...extraHeaders,
+      };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      if (bodyObj !== null) {
+        headers['Content-Type'] = 'application/json';
+      }
+      try {
+        GM_xmlhttpRequest({
+          method,
+          url,
+          headers,
+          data: bodyObj !== null ? JSON.stringify(bodyObj) : undefined,
+          timeout: 20000,
+          onload: (res) => resolve(res),
+          onerror: (err) => resolve({ status: 0, responseText: '', responseHeaders: '', error: String(err) }),
+          ontimeout: () => resolve({ status: 0, responseText: '', responseHeaders: '', error: 'timeout' }),
+        });
+      } catch (err) {
+        resolve({ status: 0, responseText: '', responseHeaders: '', error: String(err) });
+      }
+    });
+  }
+
+  function triggerAgentBusFailoverIfActive(reason) {
+    if (!activeAgentBusTask) return;
+    const cfg = loadAgentBusConfig();
+    if (!cfg.enabled) return;
+    const currentIdx = getAccountIndex();
+    const attempt = (Number(activeAgentBusTask.failoverAttempt) || 0) + 1;
+    if (attempt > 3) {
+      log(`Agent Bus 任务 ${activeAgentBusTask.taskId} 已达最大故障转移次数（3），停止重试`);
+      activeAgentBusTask = null;
+      return;
+    }
+    const excluded = Array.from(new Set([...(activeAgentBusTask.failedAccounts || []), currentIdx]));
+    writeAgentBusJsonValue(CONFIG.agentBusFailoverStorageKey, {
+      failoverId: `fo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      signal: activeAgentBusTask.signal,
+      branch: activeAgentBusTask.branch,
+      sha: activeAgentBusTask.sha,
+      failedAccounts: excluded,
+      attempt,
+      reason,
+      createdAt: Date.now(),
+    });
+    log(`Agent Bus 任务 ${activeAgentBusTask.taskId} 触发额度故障转移（#${currentIdx} -> 待其他满血账号接力）`);
+    activeAgentBusTask = null;
+  }
+
+  function handleIncomingAgentBusDispatch(envelope) {
+    if (!envelope || typeof envelope !== 'object') return;
+    if (envelope.targetTabId !== TAB_ID) return;
+    if (!envelope.dispatchId || envelope.dispatchId === lastHandledBusDispatchId) return;
+    if (!isChatPage() || isGeminiGenerating() || refreshMode === 'quota_wait') return;
+
+    lastHandledBusDispatchId = envelope.dispatchId;
+    activeAgentBusTask = {
+      taskId: envelope.taskId,
+      branch: envelope.branch,
+      sha: envelope.sha,
+      signal: envelope.signal || { action: 'task', task_id: envelope.taskId, title: envelope.title },
+      failoverAttempt: envelope.failoverAttempt || 0,
+      failedAccounts: envelope.failedAccounts || [],
+    };
+
+    log(`Agent Bus 接单成功：任务 ${envelope.taskId}（分配至当前账号 #${getAccountIndex()}）`);
+    sendAutopilotContinueMessage(envelope.promptText, (ok, detail) => {
+      if (ok) {
+        log(`Agent Bus 任务 ${envelope.taskId} 已自动发送并唤醒执行`);
+      } else {
+        log(`Agent Bus 任务 ${envelope.taskId} 自动发送失败（${detail}），触发故障转移`);
+        triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
+      }
+    });
+  }
+
+  function dispatchSignalToBestTab(cfg, branch, sha, signal, failedAccounts = [], failoverAttempt = 0) {
+    const registry = readAccountRegistry();
+    const preferredIdx =
+      failoverAttempt > 0 ? null : resolvePreferredAccountIndexCore(branch, signal);
+    const chosen = selectBestTargetTabCore(registry, {
+      preferredAccountIndex: preferredIdx,
+      excludeAccountIndices: failedAccounts,
+      masterAccountIndex: cfg.masterAccountIndex,
+      minRem5hPct: cfg.minRem5hPct,
+      minRemWeekPct: cfg.minRemWeekPct,
+      now: Date.now(),
+    });
+
+    if (!chosen) {
+      log(`Agent Bus 暂无符合额度与空闲条件的账号可承接 ${branch} (${signal.task_id || 'unknown'})`);
+      return false;
+    }
+
+    const promptText = buildBusPromptForTaskCore(
+      signal,
+      chosen.accountIndex,
+      `${cfg.owner}/${cfg.repo}`,
+      failoverAttempt,
+    );
+    const envelope = {
+      dispatchId: `bus_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      branch,
+      sha,
+      targetAccountIndex: chosen.accountIndex,
+      targetTabId: chosen.tabId,
+      taskId: String(signal.task_id || `bus-${Date.now()}`),
+      title: String(signal.title || ''),
+      promptText,
+      signal,
+      failedAccounts,
+      failoverAttempt,
+      createdAt: Date.now(),
+    };
+    writeAgentBusJsonValue(CONFIG.agentBusDispatchStorageKey, envelope);
+    log(
+      `Agent Bus 已将任务 ${envelope.taskId} 路由至账号 #${chosen.accountIndex}（5h 剩 ${chosen.rem5hPct}% / 周剩 ${chosen.remWeekPct}%）`,
+    );
+    if (chosen.tabId === TAB_ID) {
+      handleIncomingAgentBusDispatch(envelope);
+    }
+    return true;
+  }
+
+  async function syncQuotaSnapshotToAgentBus(force = false) {
+    const cfg = loadAgentBusConfig();
+    if (!cfg.enabled || !cfg.token) return false;
+    const now = Date.now();
+    if (!force && now - agentBusLastQuotaSyncAt < cfg.quotaSyncIntervalMs) return false;
+
+    const registry = readAccountRegistry();
+    const snapshot = buildQuotaSnapshotPayloadCore(registry, now, cfg.masterAccountIndex);
+    const fp = computeQuotaSnapshotFingerprintCore(snapshot);
+    if (!force && fp === agentBusLastQuotaFingerprint) {
+      agentBusLastQuotaSyncAt = now;
+      return false;
+    }
+
+    const apiBase = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/quota.json`;
+    const getRes = await gmFetchGitHub('GET', `${apiBase}?ref=quota-status`, cfg.token);
+    let existingSha = undefined;
+    if (getRes.status === 200) {
+      try {
+        existingSha = JSON.parse(getRes.responseText)?.sha;
+      } catch {}
+    }
+
+    const contentBase64 = encodeUtf8Base64Core(`${JSON.stringify(snapshot, null, 2)}
+`);
+    const putBody = {
+      message: `chore(quota): sync ${snapshot.accounts.length} accounts snapshot`,
+      content: contentBase64,
+      branch: 'quota-status',
+    };
+    if (existingSha) putBody.sha = existingSha;
+
+    const putRes = await gmFetchGitHub('PUT', apiBase, cfg.token, {}, putBody);
+    if (putRes.status === 200 || putRes.status === 201) {
+      agentBusLastQuotaSyncAt = now;
+      agentBusLastQuotaFingerprint = fp;
+      log(`Agent Bus 已同步 ${snapshot.accounts.length} 个账号实时额度到 quota-status 分支`);
+      return true;
+    }
+    log(`Agent Bus 同步额度失败（HTTP ${putRes.status}）`);
+    return false;
+  }
+
+  async function runAgentBusLeaderTick() {
+    if (runtimeDisposed || agentBusPollInFlight) return;
+    const cfg = loadAgentBusConfig();
+    if (!cfg.enabled || !cfg.token) return;
+
+    const now = Date.now();
+    const lease = readAgentBusJsonValue(CONFIG.agentBusLeaseStorageKey, null);
+    if (!shouldClaimLeaderLeaseCore(lease, TAB_ID, now, 35000)) return;
+    writeAgentBusJsonValue(CONFIG.agentBusLeaseStorageKey, {
+      tabId: TAB_ID,
+      accountIndex: getAccountIndex(),
+      updatedAt: now,
+    });
+
+    agentBusPollInFlight = true;
+    try {
+      // 优先处理其他标签页上报的额度故障转移请求
+      const failoverReq = readAgentBusJsonValue(CONFIG.agentBusFailoverStorageKey, null);
+      if (failoverReq && failoverReq.failoverId && now - (Number(failoverReq.createdAt) || 0) < 120000) {
+        const state = readAgentBusJsonValue(CONFIG.agentBusStateStorageKey, { etag: '', shas: {}, handledFailovers: {} });
+        if (!state.handledFailovers?.[failoverReq.failoverId]) {
+          const ok = dispatchSignalToBestTab(
+            cfg,
+            failoverReq.branch,
+            failoverReq.sha,
+            failoverReq.signal,
+            failoverReq.failedAccounts || [],
+            failoverReq.attempt || 1,
+          );
+          if (ok) {
+            state.handledFailovers = { ...(state.handledFailovers || {}), [failoverReq.failoverId]: now };
+            writeAgentBusJsonValue(CONFIG.agentBusStateStorageKey, state);
+          }
+        }
+      }
+
+      // 单次 matching-refs 请求配合 ETag 监听全部 cmd-* 分支（304 零配额消耗）
+      const state = readAgentBusJsonValue(CONFIG.agentBusStateStorageKey, { etag: '', shas: {}, handledFailovers: {} });
+      const refUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/matching-refs/heads/cmd-`;
+      const headers = state.etag ? { 'If-None-Match': state.etag } : {};
+      const res = await gmFetchGitHub('GET', refUrl, cfg.token, headers);
+
+      if (res.status === 200) {
+        const nextEtag = extractEtagFromHeadersCore(res.responseHeaders);
+        const refs = JSON.parse(res.responseText || '[]');
+        const nextShas = { ...(state.shas || {}) };
+        let stateDirty = nextEtag && nextEtag !== state.etag;
+
+        for (const item of Array.isArray(refs) ? refs : []) {
+          const refName = String(item?.ref || '');
+          const branch = refName.replace(/^refs\/heads\//, '');
+          const sha = String(item?.object?.sha || '');
+          if (!branch || !sha) continue;
+          if (nextShas[branch] === sha) continue;
+
+          // 首次见到该分支时也拉取一次内容：仅当 action === 'task' 且尚未处理过时派单
+          const contentUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/task.json?ref=${encodeURIComponent(branch)}`;
+          const contentRes = await gmFetchGitHub('GET', contentUrl, cfg.token);
+          if (contentRes.status !== 200) continue;
+
+          const signal = parseGitHubContentsJsonCore(contentRes.responseText);
+          if (!signal || typeof signal !== 'object') continue;
+
+          if (signal.action === 'task') {
+            const dispatched = dispatchSignalToBestTab(cfg, branch, sha, signal);
+            if (dispatched) {
+              nextShas[branch] = sha;
+              stateDirty = true;
+            }
+          } else {
+            nextShas[branch] = sha;
+            stateDirty = true;
+          }
+        }
+
+        if (stateDirty) {
+          writeAgentBusJsonValue(CONFIG.agentBusStateStorageKey, {
+            ...state,
+            etag: nextEtag || state.etag || '',
+            shas: nextShas,
+          });
+        }
+      }
+
+      await syncQuotaSnapshotToAgentBus(false);
+    } catch (err) {
+      log('Agent Bus Leader 轮询异常:', err);
+    } finally {
+      agentBusPollInFlight = false;
+    }
+  }
+
+  function promptConfigureAgentBus() {
+    const cur = loadAgentBusConfig();
+    const repoInput = window.prompt(
+      '请输入 Agent Bus 仓库（格式：owner/repo）：',
+      `${cur.owner}/${cur.repo}`,
+    );
+    if (repoInput === null) return;
+    const parts = repoInput.trim().split('/');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      window.alert('仓库格式无效，应为 owner/repo');
+      return;
+    }
+    const tokenInput = window.prompt(
+      '请输入 GitHub Fine-grained PAT（仅存于本地 Tampermonkey 存储，留空则保留原值）：',
+      '',
+    );
+    if (tokenInput === null) return;
+    const masterInput = window.prompt(
+      '可选：排除作为 Master 主账号的编号（例如输入 4 表示 #4 不接单，留空表示不排除）：',
+      cur.masterAccountIndex !== null ? String(cur.masterAccountIndex) : '',
+    );
+    if (masterInput === null) return;
+    const masterTrim = masterInput.trim();
+    const masterIdx = masterTrim !== '' && /^\d+$/.test(masterTrim) ? Number(masterTrim) : null;
+
+    const saved = saveAgentBusConfig({
+      owner: parts[0].trim(),
+      repo: parts[1].trim(),
+      token: tokenInput.trim() || cur.token,
+      masterAccountIndex: masterIdx,
+      enabled: Boolean(tokenInput.trim() || cur.token),
+    });
+    log(
+      `Agent Bus 配置已保存：${saved.owner}/${saved.repo}，状态：${saved.enabled ? 'ON' : 'OFF'}，排除主账号：${
+        saved.masterAccountIndex !== null ? `#${saved.masterAccountIndex}` : '无'
+      }`,
+    );
+    if (saved.enabled) {
+      void runAgentBusLeaderTick();
+    }
+  }
+
+  function toggleAgentBusEnabled() {
+    const cur = loadAgentBusConfig();
+    if (!cur.token) {
+      promptConfigureAgentBus();
+      return;
+    }
+    const next = saveAgentBusConfig({ enabled: !cur.enabled });
+    log(next.enabled ? '已开启 Agent Bus 自动接单与额度同步' : '已关闭 Agent Bus 自动接单');
+    if (next.enabled) {
+      void runAgentBusLeaderTick();
+    }
+  }
+
+  function startAgentBusLoop() {
+    if (!IS_TOP) return;
+    managedSetInterval(() => {
+      const cfg = loadAgentBusConfig();
+      if (cfg.enabled && cfg.token) {
+        void runAgentBusLeaderTick();
+      }
+    }, 15000);
+    // 启动 4 秒后做一次首轮探活
+    managedSetTimeout(() => {
+      const cfg = loadAgentBusConfig();
+      if (cfg.enabled && cfg.token) {
+        void runAgentBusLeaderTick();
+      }
+    }, 4000);
+  }
+
   function registerShortcutsAndMenu() {
     if (IS_TOP && typeof GM_registerMenuCommand === 'function') {
       const handlers = {
@@ -10041,6 +10435,9 @@ export function bootUserscript(): void {
         refreshUsage: () => refreshUsage(true, true),
         clearOtherAccounts: () => clearOtherAccountsFromRegistry(),
         openUsage: () => window.open(getUsageUrl(), '_blank', 'noopener,noreferrer'),
+        configAgentBus: () => promptConfigureAgentBus(),
+        toggleAgentBus: () => toggleAgentBusEnabled(),
+        syncAgentBusQuota: () => void syncQuotaSnapshotToAgentBus(true),
         resetUiPos: () => {
           try {
             localStorage.removeItem(CONFIG.uiPosStorageKey);
@@ -10075,6 +10472,9 @@ export function bootUserscript(): void {
         bindMenu('手动刷新所有已打开账号额度', 'refreshUsage');
         bindMenu('清空列表中的其他账号记录', 'clearOtherAccounts');
         bindMenu('打开当前账号用量页面 (Usage)', 'openUsage');
+        bindMenu('配置 Agent Bus（仓库 / PAT / 排除主账号）', 'configAgentBus');
+        bindMenu('开启 / 关闭 Agent Bus 自动接单', 'toggleAgentBus');
+        bindMenu('立即同步 10 账号额度到 agent-bus', 'syncAgentBusQuota');
         bindMenu('重置悬浮栏位置', 'resetUiPos');
       }
     }
@@ -10406,6 +10806,7 @@ export function bootUserscript(): void {
       CONFIG.panelViewModeStorageKey,
       CONFIG.statusFilterStorageKey,
       CONFIG.uiPosStorageKey,
+      CONFIG.agentBusDispatchStorageKey,
     ];
     let registeredAny = false;
     for (const key of watchedKeys) {
@@ -10436,6 +10837,11 @@ export function bootUserscript(): void {
             crossTabSyncCoalescer.notify({ source: 'gm', force: true });
           } else if (name === CONFIG.uiPosStorageKey) {
             syncUILayoutFromStorage();
+          } else if (name === CONFIG.agentBusDispatchStorageKey) {
+            try {
+              const envObj = typeof newValue === 'string' ? JSON.parse(newValue) : newValue;
+              handleIncomingAgentBusDispatch(envObj);
+            } catch {}
           } else {
             crossTabSyncCoalescer.notify({ source: 'gm', force: true });
           }
@@ -10517,6 +10923,7 @@ export function bootUserscript(): void {
     }
     startAutoRefreshLoop();
     startUsageAndRegistryLoop();
+    startAgentBusLoop();
     announceCurrentVersion();
 
     // 跨源状态同步：优先由 GM_addValueChangeListener 事件驱动推送，兜底轮询在可用时降频至 12000ms

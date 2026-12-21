@@ -19,7 +19,7 @@ export default defineConfig({
         namespace: 'https://gemini.google.com/',
         version: pkg.version,
         description:
-          '自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗，支持新对话页语言无关自动切换任务模式与 Neon 模型、Autopilot 自动续跑、原生子智能体运行检测、多账号多 Tab 实时状态汇总与 Web Locks 存活检测',
+          '自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗，支持新对话页语言无关自动切换任务模式与 Neon 模型、Autopilot 自动续跑、原生子智能体运行检测、多账号多 Tab 实时状态汇总、Web Locks 存活检测与 Agent Bus 按额度智能派单',
         match: [
           'https://gemini.google.com/*',
           'https://www.google.com/sorry/*',
@@ -31,8 +31,10 @@ export default defineConfig({
           'GM_setValue',
           'GM_addValueChangeListener',
           'GM_removeValueChangeListener',
+          'GM_xmlhttpRequest',
           'window.focus',
         ],
+        connect: ['api.github.com'],
         'run-at': 'document-start',
         homepageURL: 'https://github.com/pengjiaxusz/gemini-auto-allow-clicker',
         supportURL: 'https://github.com/pengjiaxusz/gemini-auto-allow-clicker/issues',
