@@ -10057,7 +10057,7 @@ export function bootUserscript(): void {
 
   function readAgentBusJsonValue(key, fallback) {
     try {
-      const raw = readGmOrLocal(key, null);
+      const raw = readGmStorageRaw(key) || localStorage.getItem(key);
       if (!raw) return fallback;
       return typeof raw === 'string' ? JSON.parse(raw) : raw;
     } catch {
@@ -10067,7 +10067,11 @@ export function bootUserscript(): void {
 
   function writeAgentBusJsonValue(key, obj) {
     try {
-      writeGmOrLocal(key, JSON.stringify(obj));
+      const str = JSON.stringify(obj);
+      writeGmStorageRaw(key, str);
+      try {
+        localStorage.setItem(key, str);
+      } catch {}
     } catch {}
   }
 
@@ -10437,7 +10441,15 @@ export function bootUserscript(): void {
         openUsage: () => window.open(getUsageUrl(), '_blank', 'noopener,noreferrer'),
         configAgentBus: () => promptConfigureAgentBus(),
         toggleAgentBus: () => toggleAgentBusEnabled(),
-        syncAgentBusQuota: () => void syncQuotaSnapshotToAgentBus(true),
+        syncAgentBusQuota: () => {
+          void syncQuotaSnapshotToAgentBus(true).then((ok) => {
+            window.alert(
+              ok
+                ? '已成功同步实时账号额度到 agent-bus（quota-status 分支）'
+                : '同步失败：请检查是否已配置 Agent Bus Token 及仓库写权限（详见控制台日志）',
+            );
+          });
+        },
         resetUiPos: () => {
           try {
             localStorage.removeItem(CONFIG.uiPosStorageKey);
