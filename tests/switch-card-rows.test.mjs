@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT_PATH = path.resolve(__dirname, '..', 'gemini-auto-allow-clicker.user.js');
+const SCRIPT_PATH = path.resolve(__dirname, '..', 'packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
 const scriptSource = fs.readFileSync(SCRIPT_PATH, 'utf8');
 
 // 回归保护：顶部 switchCard 必须挂载核心三行开关，避免精简开关时误删 appendChild 导致面板顶部空白

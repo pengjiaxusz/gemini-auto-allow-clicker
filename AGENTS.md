@@ -18,12 +18,18 @@
 
 ## 项目说明与开发约定
 
-- **主脚本入口**：`gemini-auto-allow-clicker.user.js`（**禁止重命名或带版本号命名**，否则会破坏油猴 `@updateURL` / `@downloadURL` 的自动更新链路）。
-- **版本递增规则**：每次修改脚本行为或修复问题并合入 `main` 前，必须递增脚本头部 `@version`（语义化版本），油猴插件依赖版本号递增触发自动更新或手动拉取更新。
+- **仓库架构**：pnpm Monorepo + TypeScript + Vite（`vite-plugin-monkey`）+ Preact + Vitest。主脚本源码位于 `packages/gemini-auto-allow-clicker/src/`，构建产物由 CI 自动生成并发布至 GitHub Releases `latest` 通道，仓库不再手工提交 `.user.js` 产物。
+- **油猴安装与更新通道**：
+  - 安装 / `@downloadURL`：`https://github.com/pengjiaxusz/gemini-auto-allow-clicker/releases/latest/download/gemini-auto-allow-clicker.user.js`
+  - 检查更新 / `@updateURL`：`https://github.com/pengjiaxusz/gemini-auto-allow-clicker/releases/latest/download/gemini-auto-allow-clicker.meta.js`
+- **版本递增规则**：每次修改脚本行为或修复问题并合入 `main` 前，必须递增 `packages/gemini-auto-allow-clicker/package.json` 中的 `version`（语义化版本）；`vite.config.ts` 与运行时均自动读取该版本号，CI 合并到 `main` 后会自动创建/更新对应 Release 并标记为 `latest`。
 - **语言门禁**：
   - 提交记录强制中文约定式提交（由 `.pengj-templates/gate.toml` 与 GitHub Actions `gate` 校验）。
-  - JavaScript 代码与标识符强制英文；代码注释强制中文（由 `node scripts/check-js-lang.mjs` 与 `.github/workflows/userscript-check.yml` 校验；面向 Gemini 页面 UI 的中文提示字符串允许保留中文）。
+  - TypeScript / JavaScript 代码与标识符强制英文；代码注释强制中文（由 `node scripts/check-js-lang.mjs` 与 `.github/workflows/userscript-check.yml` 校验；面向 Gemini 页面 UI 的中文提示字符串允许保留中文）。
 - **本地与 CI 校验命令**：
-  - `node --check gemini-auto-allow-clicker.user.js`
+  - `pnpm typecheck`
+  - `pnpm test`
+  - `pnpm build`
   - `node scripts/check-js-lang.mjs`
+  - `node --test tests/*.test.mjs`
   - `pengj-templates-cli gate check`

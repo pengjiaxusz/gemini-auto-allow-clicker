@@ -1,0 +1,69 @@
+name: 自动构建并发布最新油猴脚本
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-userscript:
+    name: 构建并发布最新脚本
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 运行类型检查与测试
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: 构建油猴脚本与元数据文件
+        run: pnpm build
+
+      - name: 验证构建产物
+        run: |
+          node --check packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js
+          node scripts/check-js-lang.mjs
+          node --test tests/*.test.mjs
+
+      - name: 发布或更新 GitHub Release 最新版本
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./packages/gemini-auto-allow-clicker/package.json').version")
+          TAG="v${VERSION}"
+          USER_JS="packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js"
+          META_JS="packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.meta.js"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$USER_JS" "$META_JS" --clobber
+            gh release edit "$TAG" --latest
+          else
+            gh release create "$TAG" "$USER_JS" "$META_JS" \
+              --title "Gemini Auto Allow Clicker ${TAG}" \
+              --notes "自动构建发布 ${TAG}。油猴安装/更新直链：https://github.com/pengjiaxusz/gemini-auto-allow-clicker/releases/latest/download/gemini-auto-allow-clicker.user.js" \
+              --latest
+          fi
