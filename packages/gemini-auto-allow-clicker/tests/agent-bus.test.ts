@@ -152,6 +152,51 @@ describe('Agent Bus 核心纯逻辑', () => {
     expect(computeQuotaSnapshotFingerprint(snap)).toContain('[1,0,90,70,1,0,0]');
   });
 
+  it('空白新对话页（isChat=false 且 isNewChat=true）应被识别为空闲并优先接单', () => {
+    const now = 400000;
+    const registry = {
+      accounts: {
+        '1': {
+          index: 1,
+          fiveHourUsedPct: 4,
+          weeklyUsedPct: 13,
+          tabs: {
+            t1: { tabId: 't1', isChat: false, isNewChat: true, generating: false, lastHeartbeatAt: now },
+          },
+        },
+        '3': {
+          index: 3,
+          fiveHourUsedPct: 0,
+          weeklyUsedPct: 0,
+          tabs: {
+            t3: { tabId: 't3', isChat: true, isNewChat: false, generating: false, lastHeartbeatAt: now },
+          },
+        },
+        '6': {
+          index: 6,
+          fiveHourUsedPct: 0,
+          weeklyUsedPct: 0,
+          tabs: {
+            t6: { tabId: 't6', isChat: false, isNewChat: false, generating: false, lastHeartbeatAt: now },
+          },
+        },
+      },
+    };
+
+    const best = selectBestTargetTab(registry, { masterAccountIndex: 4, now });
+    expect(best?.accountIndex).toBe(1);
+    expect(best?.tabId).toBe('t1');
+    expect(best?.isNewChat).toBe(true);
+
+    const snap = buildQuotaSnapshotPayload(registry, now, 4);
+    const acc1 = snap.accounts.find((a) => a.accountIndex === 1);
+    const acc6 = snap.accounts.find((a) => a.accountIndex === 6);
+    expect(acc1?.idleTabCount).toBe(1);
+    expect(acc1?.busyTabCount).toBe(0);
+    expect(acc6?.idleTabCount).toBe(0);
+    expect(acc6?.busyTabCount).toBe(1);
+  });
+
   it('组装包含 task_id、ack.py 回报命令与哨兵标记的派单提示词', () => {
     const prompt = buildBusPromptForTask(
       { action: 'task', task_id: 'task-88', title: '测试派单', payload: { instruction: 'ping' } },
