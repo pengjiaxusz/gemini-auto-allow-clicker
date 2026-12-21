@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// 油猴脚本与 JS 源码语言门禁：
-// 1. 强制 JS 代码标识符使用英文（禁止中文等非 ASCII 标识符）
+// 油猴脚本与 TS/JS 源码语言门禁：
+// 1. 强制 TS/JS 代码标识符使用英文（禁止中文等非 ASCII 标识符）
 // 2. 强制代码注释使用中文（自动跳过 UserScript 元数据头、映射/类型简注与 lang-ok 豁免）
-// 3. 校验 .user.js 元数据头包含 @name、@version、@updateURL 与 @downloadURL
+// 3. 校验构建产物 .user.js 元数据头包含 @name、@version、@updateURL 与 @downloadURL
 
 import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT_DIR = process.cwd();
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.agents', '.github', '.pengj-templates']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.agents', '.github', '.pengj-templates', '.vitest']);
 const HAN_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
 const ENGLISH_WORD_RE = /[A-Za-z]{3,}/g;
 const REGEX_PREFIX_KEYWORDS = new Set([
@@ -25,14 +25,14 @@ const REGEX_PREFIX_KEYWORDS = new Set([
   'else',
 ]);
 
-// 递归收集仓库内的 .js / .mjs 文件
-function collectJsFiles(dir, out = []) {
+// 递归收集仓库内的 .ts / .tsx / .js / .mjs 源码文件
+function collectSourceFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      collectJsFiles(fullPath, out);
-    } else if (entry.isFile() && /\.(?:m?js)$/.test(entry.name)) {
+      collectSourceFiles(fullPath, out);
+    } else if (entry.isFile() && /\.(?:m?js|tsx?)$/.test(entry.name)) {
       out.push(fullPath);
     }
   }
@@ -40,7 +40,7 @@ function collectJsFiles(dir, out = []) {
 }
 
 // 轻量词法扫描：分离注释、字符串/模板/正则字面量与代码区标识符
-function scanJsSource(source) {
+function scanSource(source, isTsx = false) {
   const comments = [];
   const nonAsciiIdents = [];
 
@@ -148,8 +148,8 @@ function scanJsSource(source) {
       continue;
     }
 
-    // 正则字面量（支持运算符与关键字后紧跟正则）
-    if (ch === '/' && canStartRegex(prevToken)) {
+    // 正则字面量（TSX 文件跳过以免与闭合标签冲突）
+    if (!isTsx && ch === '/' && canStartRegex(prevToken)) {
       let j = i + 1;
       let inClass = false;
       let closed = false;
@@ -183,12 +183,14 @@ function scanJsSource(source) {
       continue;
     }
 
-    // 检测代码区中的非 ASCII 标识符
+    // 检测代码区中的非 ASCII 标识符（TSX 文本节点内的中文文案允许）
     if (ch.charCodeAt(0) >= 0x80) {
       const startLine = line;
       const start = i;
       while (i < n && source[i].charCodeAt(0) >= 0x80) i += 1;
-      nonAsciiIdents.push({ line: startLine, text: source.slice(start, i) });
+      if (!isTsx) {
+        nonAsciiIdents.push({ line: startLine, text: source.slice(start, i) });
+      }
       prevToken = 'ident';
       continue;
     }
@@ -232,7 +234,7 @@ function checkUserscriptHeader(relPath, source, errors) {
 }
 
 function main() {
-  const files = collectJsFiles(ROOT_DIR);
+  const files = collectSourceFiles(ROOT_DIR);
   const errors = [];
 
   for (const file of files) {
@@ -243,7 +245,7 @@ function main() {
       checkUserscriptHeader(relPath, source, errors);
     }
 
-    const { comments, nonAsciiIdents } = scanJsSource(source);
+    const { comments, nonAsciiIdents } = scanSource(source, relPath.endsWith('.tsx'));
 
     for (const ident of nonAsciiIdents) {
       errors.push(`${relPath}:${ident.line}: 代码区禁止使用非英文标识符 "${ident.text}"`);
@@ -256,15 +258,22 @@ function main() {
     }
   }
 
+  // 若本地或 CI 已构建出油猴产物，同步校验其 UserScript 元数据头
+  const builtScript = path.join(ROOT_DIR, 'packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
+  if (fs.existsSync(builtScript)) {
+    const relBuilt = path.relative(ROOT_DIR, builtScript);
+    checkUserscriptHeader(relBuilt, fs.readFileSync(builtScript, 'utf8'), errors);
+  }
+
   if (errors.length > 0) {
-    console.error('JS 语言与油猴元数据门禁未通过：');
+    console.error('TS/JS 语言与油猴元数据门禁未通过：');
     for (const err of errors) {
       console.error(`  - ${err}`);
     }
     process.exit(1);
   }
 
-  console.log(`JS 语言与油猴元数据门禁通过（共检查 ${files.length} 个文件）。`);
+  console.log(`TS/JS 语言与油猴元数据门禁通过（共检查 ${files.length} 个源码文件）。`);
 }
 
 main();

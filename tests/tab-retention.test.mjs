@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CURRENT_DIR, '..');
-const USERSCRIPT_PATH = path.join(REPO_ROOT, 'gemini-auto-allow-clicker.user.js');
+const USERSCRIPT_PATH = path.join(REPO_ROOT, 'packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
 const USERSCRIPT_SOURCE = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
 
 // 内存版 Storage 模拟，支持多标签页共享 localStorage 或独立 sessionStorage

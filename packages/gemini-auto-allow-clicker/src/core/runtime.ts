@@ -1,26 +1,33 @@
-// ==UserScript==
-// @name         Gemini Auto Allow Clicker
-// @namespace    https://gemini.google.com/
-// @version      2.31.2
-// @description  自动点击 gemini.google.com 中出现且可点击的 "Allow" / "允许" 按钮（1~3 秒随机延迟），自动关闭「休息一下 / Take a break」遮挡弹窗防止卡住，支持新对话页语言无关自动切换任务模式与 Neon 模型，独立解耦点击器与 3 分钟卡住刷新看门狗，支持 /app 新对话页待机、切页自动重置状态、浏览器持久化（GM_getValue/localStorage 双写）、Google /sorry 验证页退避自动跳回、跨 Tab 全局刷新限流、Autopilot 二态自动续跑、多账号多 Tab 实时状态汇总与点击直切、Web Locks 精确存活检测及 4 模式账号排序
-// @match        https://gemini.google.com/*
-// @match        https://www.google.com/sorry/*
-// @match        https://google.com/sorry/*
-// @grant        GM_registerMenuCommand
-// @grant        GM_getValue
-// @grant        GM_setValue
-// @grant        window.focus
-// @run-at       document-start
-// @homepageURL  https://github.com/pengjiaxusz/gemini-auto-allow-clicker
-// @supportURL   https://github.com/pengjiaxusz/gemini-auto-allow-clicker/issues
-// @updateURL    https://raw.githubusercontent.com/pengjiaxusz/gemini-auto-allow-clicker/main/gemini-auto-allow-clicker.user.js
-// @downloadURL  https://raw.githubusercontent.com/pengjiaxusz/gemini-auto-allow-clicker/main/gemini-auto-allow-clicker.user.js
-// ==/UserScript==
+// @ts-nocheck
+// 油猴主运行时引擎（逐步向严格 TypeScript 子模块拆分迁移中）
+import pkg from '../../package.json' with { type: 'json' };
+import { compareSemver as compareSemverCore, parseSemverParts as parseSemverPartsCore } from './semver';
+import {
+  extractGeminiContinueUrl as extractGeminiContinueUrlCore,
+  isChatPath as isChatPathCore,
+  isNewChatPath as isNewChatPathCore,
+  normalizePinnedSessionUrl as normalizePinnedSessionUrlCore,
+  sanitizeGeminiUrl as sanitizeGeminiUrlCore,
+} from './url';
+import {
+  detectActiveSubagentIndicator as detectActiveSubagentIndicatorCore,
+  matchNativeSubagentRunningText as matchNativeSubagentRunningTextCore,
+} from './subagent';
+import { parseLastLineSentinel as parseLastLineSentinelCore } from './sentinel';
 
-(() => {
-  'use strict';
+export function bootUserscript(): void {
+  // 保留核心模块引用，便于运行时与单测共享同一实现
+  void compareSemverCore;
+  void parseSemverPartsCore;
+  void extractGeminiContinueUrlCore;
+  void isChatPathCore;
+  void isNewChatPathCore;
+  void normalizePinnedSessionUrlCore;
+  void sanitizeGeminiUrlCore;
+  void matchNativeSubagentRunningTextCore;
+  void parseLastLineSentinelCore;
 
-  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '2.31.2';
+  const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || pkg.version;
   const RUNTIME_INSTANCE_ID = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   let runtimeDisposed = false;
   const managedIntervals = new Set();
@@ -3638,67 +3645,7 @@
   }
 
   function detectActiveSubagentIndicator() {
-    // 1. 优先扫描 Gemini 原生实时子智能体状态行组件（remy-subagents-status-row / .subagents-status-row）；
-    // 该组件由页面绑定实时运行状态，即使下方已追加新的子任务回传回复，只要仍显示运行中即应保持等待子任务态。
-    const nativeStatusRows = [];
-    for (const root of activeRoots) {
-      if (!root || typeof root.querySelectorAll !== 'function') continue;
-      const rows = root.querySelectorAll(NATIVE_SUBAGENT_STATUS_ROW_SELECTOR);
-      for (const el of rows) {
-        if (isIgnoredSubagentCandidate(el, null)) continue;
-        nativeStatusRows.push(el);
-      }
-    }
-    for (let i = nativeStatusRows.length - 1; i >= 0; i--) {
-      const matched = matchNativeSubagentRunningText(extractReadableNodeText(nativeStatusRows[i]));
-      if (matched) {
-        return {
-          type: 'waiting_subagent',
-          source: 'native',
-          count: matched.count,
-          reason: matched.text,
-        };
-      }
-    }
-
-    const activeTurns = getActiveUserTurnModelContainers();
-    const activeTurnSet = new Set(activeTurns);
-    const candidates = [];
-
-    // 2. 扫描当前用户轮次内全部可见回复容器的非 markdown 状态节点（兼容同轮多段回复）
-    for (const turn of activeTurns) {
-      if (!turn || typeof turn.querySelectorAll !== 'function') continue;
-      const nodes = turn.querySelectorAll('span, div, p, button, [role="status"], [aria-live]');
-      for (const el of nodes) {
-        if (isIgnoredSubagentCandidate(el, activeTurnSet)) continue;
-        candidates.push(el);
-      }
-    }
-
-    // 3. 兜底：若原生指示器渲染在 model-response 外层（如输入框上方状态栏）
-    const globalSelectors = '[class*="subagent" i], [data-test-id*="subagent" i], [role="status"], [aria-live]';
-    for (const root of activeRoots) {
-      if (!root || typeof root.querySelectorAll !== 'function') continue;
-      const nodes = root.querySelectorAll(globalSelectors);
-      for (const el of nodes) {
-        if (isIgnoredSubagentCandidate(el, activeTurnSet)) continue;
-        candidates.push(el);
-      }
-    }
-
-    for (let i = candidates.length - 1; i >= 0; i--) {
-      const el = candidates[i];
-      const matched = matchNativeSubagentRunningText(extractReadableNodeText(el));
-      if (matched) {
-        return {
-          type: 'waiting_subagent',
-          source: 'native',
-          count: matched.count,
-          reason: matched.text,
-        };
-      }
-    }
-    return null;
+    return detectActiveSubagentIndicatorCore(activeRoots, UI_ATTR);
   }
 
   function getUserTurnCount() {
@@ -10511,4 +10458,4 @@
   } else {
     init();
   }
-})();
+}

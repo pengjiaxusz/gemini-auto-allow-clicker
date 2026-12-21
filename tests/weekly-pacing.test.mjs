@@ -10,13 +10,13 @@ import { fileURLToPath } from 'node:url';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CURRENT_DIR, '..');
-const USERSCRIPT_PATH = path.join(REPO_ROOT, 'gemini-auto-allow-clicker.user.js');
+const USERSCRIPT_PATH = path.join(REPO_ROOT, 'packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
 const USERSCRIPT_SOURCE = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
 
 // 从主脚本中提取周节奏评估与进度条渲染函数并在隔离沙箱中加载
 function loadPacingRuntime() {
-  const startMarker = '  // 计算周额度连续时间基准与分段节奏进度（基于剩余量坐标系';
-  const endMarker = '  function clearChildren(el) {';
+  const startMarker = 'function evaluateWeeklyPacing(';
+  const endMarker = 'function clearChildren(el) {';
   const startIdx = USERSCRIPT_SOURCE.indexOf(startMarker);
   const endIdx = USERSCRIPT_SOURCE.indexOf(endMarker);
   assert.ok(startIdx > 0 && endIdx > startIdx, '未能在主脚本中定位周节奏相关函数');

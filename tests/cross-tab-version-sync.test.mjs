@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT_PATH = path.resolve(__dirname, '..', 'gemini-auto-allow-clicker.user.js');
+const SCRIPT_PATH = path.resolve(__dirname, '..', 'packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
 const SCRIPT_SOURCE = fs.readFileSync(SCRIPT_PATH, 'utf8');
 
 function createStorageMock() {

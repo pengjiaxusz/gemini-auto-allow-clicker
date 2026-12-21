@@ -17,21 +17,37 @@ jobs:
   userscript-check:
     name: userscript-check
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v7
+      - name: 检出代码
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "pnpm"
 
-      - name: 校验脚本语法
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript 类型检查
+        run: pnpm typecheck
+
+      - name: 运行 TypeScript 单元测试
+        run: pnpm test
+
+      - name: 构建油猴脚本产物
+        run: pnpm build
+
+      - name: 校验构建产物语法与语言门禁
         run: |
-          node --check gemini-auto-allow-clicker.user.js
+          node --check packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js
           node --check scripts/check-js-lang.mjs
+          node scripts/check-js-lang.mjs
 
-      - name: 校验英文代码、中文注释与油猴更新元数据
-        run: node scripts/check-js-lang.mjs
-
-      - name: 运行标签页留存与节能策略自动化测试
+      - name: 运行构建产物集成测试
         run: node --test tests/*.test.mjs

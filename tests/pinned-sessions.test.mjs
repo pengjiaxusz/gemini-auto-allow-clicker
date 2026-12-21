@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CURRENT_DIR, '..');
-const USERSCRIPT_PATH = path.join(REPO_ROOT, 'gemini-auto-allow-clicker.user.js');
+const USERSCRIPT_PATH = path.join(REPO_ROOT, 'packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
 const USERSCRIPT_SOURCE = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
 
 function createMemoryStorage(initialEntries = {}) {
@@ -242,7 +242,7 @@ test('场景 4：置顶按钮移至顶栏控制当前会话，保留顶部已钉
     '应提供 SVG 钉住图标辅助函数 createPinIcon'
   );
   assert.ok(
-    USERSCRIPT_SOURCE.includes("pinCurrentBtn.setAttribute(UI_ATTR, 'pin-current-btn')"),
+    /pinCurrentBtn\.setAttribute\(UI_ATTR,\s*['"]pin-current-btn['"]\)/.test(USERSCRIPT_SOURCE),
     '顶栏应提供当前会话置顶按钮'
   );
   assert.ok(
@@ -259,17 +259,17 @@ test('场景 4：置顶按钮移至顶栏控制当前会话，保留顶部已钉
     '账号列表每条会话后面不应再渲染钉子按钮'
   );
   assert.ok(
-    USERSCRIPT_SOURCE.includes("'data-pin-action': 'unpin'"),
+    /['"]data-pin-action['"]:\s*['"]unpin['"]/.test(USERSCRIPT_SOURCE),
     '顶部取消钉住按钮应标记 data-pin-action="unpin"'
   );
   assert.ok(
-    USERSCRIPT_SOURCE.includes("unpinBtn.addEventListener('pointerdown'"),
+    /unpinBtn\.addEventListener\(['"]pointerdown['"]/.test(USERSCRIPT_SOURCE),
     '顶部取消钉住按钮应拦截 pointerdown 冒泡避免被行点击抢占'
   );
   const arrowLines = USERSCRIPT_SOURCE.split('\n').filter((line) => line.includes('↗'));
   assert.deepEqual(
     arrowLines.map((l) => l.trim()),
-    ["mkActionBtn('Usage ↗', {"],
+    ["mkActionBtn(\"Usage ↗\", {"],
     '仅应保留外部 Usage 链接按钮的 ↗，会话与钉住行应移除小箭头'
   );
 });

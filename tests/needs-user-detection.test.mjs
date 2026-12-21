@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 // 从主脚本提取哨兵、状态分类与圆点颜色函数进行纯函数回归测试
-const scriptPath = path.resolve('gemini-auto-allow-clicker.user.js');
+const scriptPath = path.resolve('packages/gemini-auto-allow-clicker/dist/gemini-auto-allow-clicker.user.js');
 const source = fs.readFileSync(scriptPath, 'utf8');
 
 function extractBlock(startMarker, endMarker) {

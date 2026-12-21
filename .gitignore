@@ -16,3 +16,9 @@
 /.claude/skills
 /.workbuddy
 # PENGJ_TEMPLATE_END
+
+# TypeScript 与 pnpm 构建产物
+node_modules/
+dist/
+*.tsbuildinfo
+.vitest/

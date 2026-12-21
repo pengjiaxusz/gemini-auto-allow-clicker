@@ -1,0 +1,240 @@
+import type { ActiveSubagentIndicator, SubagentTextMatch } from '../types/domain';
+
+// 原生子智能体运行指示器检测模块（支持简繁中文、英文及带总数后缀变体）
+
+export const THOUGHT_CONTAINER_SELECTOR =
+  'model-thoughts, .model-thoughts, [data-test-id*="thought" i], .thoughts-container, spark-thinking-steps, .spark-thinking-container';
+
+export const NATIVE_SUBAGENT_STATUS_ROW_SELECTOR = 'remy-subagents-status-row, .subagents-status-row';
+
+export const NATIVE_SUBAGENT_RUNNING_PATTERNS: readonly RegExp[] = [
+  /^(\d+)\s*[个個]\s*(?:子智能[体體]|子智慧體|子代理程式|子代理|子任[务務])\s*(?:正在[运運]行|正在[执執]行|[运運]行中|[执執]行中)(?:\s*[（(]\s*(?:共|总计|總計)\s*\d+\s*[个個]?\s*[）)])?$/i,
+  /^(?:子智能[体體]|子智慧體|子代理程式|子代理|子任[务務])\s*(?:正在[运運]行|正在[执執]行|[运運]行中|[执執]行中)(?:\s*[（(]\s*(?:共|总计|總計)\s*\d+\s*[个個]?\s*[）)])?$/i,
+  /^(\d+)\s*(?:(?:of|\/)\s*\d+\s+)?sub[- ]?agents?\s+(?:(?:is|are)\s+)?running(?:\s*\(\s*(?:of\s+\d+|\d+\s+total|total\s+\d+)\s*\))?$/i,
+  /^sub[- ]?agents?\s+(?:(?:is|are)\s+)?running(?:\s*\(\s*(?:of\s+\d+|\d+\s+total|total\s+\d+)\s*\))?$/i,
+];
+
+export interface SubagentRootLike {
+  querySelectorAll?: (selector: string) => Iterable<Element> | ArrayLike<Element>;
+}
+
+export function normalizeSubagentIndicatorText(raw: unknown): string {
+  return String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function matchNativeSubagentRunningText(raw: unknown): SubagentTextMatch | null {
+  const text = normalizeSubagentIndicatorText(raw);
+  if (!text || text.length > 64) return null;
+  for (const re of NATIVE_SUBAGENT_RUNNING_PATTERNS) {
+    const m = text.match(re);
+    if (m) {
+      const countNum = m[1] ? Number(m[1]) : 0;
+      return {
+        text,
+        count: Number.isFinite(countNum) && countNum > 0 ? countNum : null,
+      };
+    }
+  }
+  return null;
+}
+
+export function isThoughtElement(el: Element | null | undefined): boolean {
+  if (!el || typeof el.closest !== 'function') return false;
+  return Boolean(el.closest(THOUGHT_CONTAINER_SELECTOR));
+}
+
+export function isElementVisibleForResponse(el: Element | null | undefined): boolean {
+  if (!el || !el.isConnected) return false;
+  if ((el as HTMLElement).hidden) return false;
+  if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') {
+    return false;
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const style = window.getComputedStyle(el);
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+        return false;
+      }
+    } catch {
+      // 忽略跨文档样式读取异常
+    }
+  }
+  return true;
+}
+
+export function extractReadableNodeText(el: Element | null | undefined): string {
+  if (!el) return '';
+  const htmlEl = el as HTMLElement;
+  if (typeof htmlEl.innerText === 'string') {
+    const trimmedInner = htmlEl.innerText.trim();
+    if (trimmedInner) return trimmedInner;
+  }
+  return String(el.textContent || '').trim();
+}
+
+function isVisibleModelTurnNode(el: Element | null | undefined, uiAttr: string): boolean {
+  if (!el || !isElementVisibleForResponse(el)) return false;
+  if (el.closest?.(`[${uiAttr}]`)) return false;
+  if (el.closest?.('user-query, [data-message-author-role="user"]')) return false;
+  if (isThoughtElement(el)) return false;
+  return true;
+}
+
+export function getLatestVisibleModelTurnContainer(
+  roots: Iterable<SubagentRootLike>,
+  uiAttr: string,
+): Element | null {
+  const turnSelectors = [
+    'model-response',
+    '[data-test-id="model-response"]',
+    '[data-message-author-role="model"]',
+  ];
+  for (const turnSel of turnSelectors) {
+    let latest: Element | null = null;
+    for (const root of roots) {
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      const nodes = Array.from(root.querySelectorAll(turnSel));
+      for (const el of nodes) {
+        if (!isVisibleModelTurnNode(el, uiAttr)) continue;
+        latest = el;
+      }
+    }
+    if (latest) return latest;
+  }
+  return null;
+}
+
+export function getActiveUserTurnModelContainers(
+  roots: Iterable<SubagentRootLike>,
+  uiAttr: string,
+): Element[] {
+  // 同一非空用户轮次下，子智能体中途回传会插入空 user-query 与新的 model-response；
+  // 收集最后一条非空用户消息之后的全部可见 model-response，避免漏检挂在前段回复上的指示器。
+  const timelineSelector =
+    'user-query, [data-message-author-role="user"], model-response, [data-test-id="model-response"], [data-message-author-role="model"]';
+  const timeline: Array<{ kind: 'user' | 'model'; el: Element }> = [];
+  let hasNonEmptyUserQuery = false;
+
+  for (const root of roots) {
+    if (!root || typeof root.querySelectorAll !== 'function') continue;
+    const nodes = Array.from(root.querySelectorAll(timelineSelector));
+    for (const el of nodes) {
+      const tag = String(el.tagName || '').toLowerCase();
+      const role = typeof el.getAttribute === 'function' ? el.getAttribute('data-message-author-role') : '';
+      const isUser = tag === 'user-query' || role === 'user';
+      if (isUser) {
+        if (!isElementVisibleForResponse(el) || el.closest?.(`[${uiAttr}]`)) continue;
+        const text = normalizeSubagentIndicatorText(extractReadableNodeText(el));
+        if (text) {
+          hasNonEmptyUserQuery = true;
+          timeline.push({ kind: 'user', el });
+        }
+        continue;
+      }
+      if (!isVisibleModelTurnNode(el, uiAttr)) continue;
+      timeline.push({ kind: 'model', el });
+    }
+  }
+
+  if (hasNonEmptyUserQuery) {
+    const activeTurns: Element[] = [];
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+      if (timeline[i].kind === 'user') break;
+      activeTurns.unshift(timeline[i].el);
+    }
+    if (activeTurns.length > 0) return activeTurns;
+  }
+
+  const latestTurn = getLatestVisibleModelTurnContainer(roots, uiAttr);
+  return latestTurn ? [latestTurn] : [];
+}
+
+export function isIgnoredSubagentCandidate(
+  el: Element | null | undefined,
+  activeTurnSet: Set<Element> | null,
+  uiAttr: string,
+): boolean {
+  if (!el || !isElementVisibleForResponse(el)) return true;
+  if (el.closest?.(`[${uiAttr}]`)) return true;
+  if (el.closest?.('user-query, [data-message-author-role="user"]')) return true;
+  if (isThoughtElement(el)) return true;
+  // 排除正文 markdown 段落，避免模型回复正文提及“1 个子智能体正在运行”时误报
+  if (el.closest?.('.markdown')) return true;
+  if (activeTurnSet && activeTurnSet.size > 0 && typeof el.closest === 'function') {
+    const parentTurn = el.closest(
+      'model-response, [data-test-id="model-response"], [data-message-author-role="model"]',
+    );
+    if (parentTurn && !activeTurnSet.has(parentTurn)) return true;
+  }
+  return false;
+}
+
+export function detectActiveSubagentIndicator(
+  roots: Iterable<SubagentRootLike>,
+  uiAttr: string,
+): ActiveSubagentIndicator | null {
+  const rootList = Array.from(roots);
+
+  // 1. 优先扫描 Gemini 原生实时子智能体状态行组件
+  const nativeStatusRows: Element[] = [];
+  for (const root of rootList) {
+    if (!root || typeof root.querySelectorAll !== 'function') continue;
+    const rows = Array.from(root.querySelectorAll(NATIVE_SUBAGENT_STATUS_ROW_SELECTOR));
+    for (const el of rows) {
+      if (isIgnoredSubagentCandidate(el, null, uiAttr)) continue;
+      nativeStatusRows.push(el);
+    }
+  }
+  for (let i = nativeStatusRows.length - 1; i >= 0; i -= 1) {
+    const matched = matchNativeSubagentRunningText(extractReadableNodeText(nativeStatusRows[i]));
+    if (matched) {
+      return {
+        type: 'waiting_subagent',
+        source: 'native',
+        count: matched.count,
+        reason: matched.text,
+      };
+    }
+  }
+
+  const activeTurns = getActiveUserTurnModelContainers(rootList, uiAttr);
+  const activeTurnSet = new Set(activeTurns);
+  const candidates: Element[] = [];
+
+  // 2. 扫描当前用户轮次内全部可见回复容器的非 markdown 状态节点
+  for (const turn of activeTurns) {
+    if (!turn || typeof turn.querySelectorAll !== 'function') continue;
+    const nodes = Array.from(turn.querySelectorAll('span, div, p, button, [role="status"], [aria-live]'));
+    for (const el of nodes) {
+      if (isIgnoredSubagentCandidate(el, activeTurnSet, uiAttr)) continue;
+      candidates.push(el);
+    }
+  }
+
+  // 3. 兜底扫描 model-response 外层的原生状态栏
+  const globalSelectors = '[class*="subagent" i], [data-test-id*="subagent" i], [role="status"], [aria-live]';
+  for (const root of rootList) {
+    if (!root || typeof root.querySelectorAll !== 'function') continue;
+    const nodes = Array.from(root.querySelectorAll(globalSelectors));
+    for (const el of nodes) {
+      if (isIgnoredSubagentCandidate(el, activeTurnSet, uiAttr)) continue;
+      candidates.push(el);
+    }
+  }
+
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const matched = matchNativeSubagentRunningText(extractReadableNodeText(candidates[i]));
+    if (matched) {
+      return {
+        type: 'waiting_subagent',
+        source: 'native',
+        count: matched.count,
+        reason: matched.text,
+      };
+    }
+  }
+  return null;
+}

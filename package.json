@@ -1,0 +1,16 @@
+{
+  "name": "gemini-auto-allow-clicker-monorepo",
+  "private": true,
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev": "pnpm --filter @pengj/gemini-auto-allow-clicker dev",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "check:lang": "node scripts/check-js-lang.mjs",
+    "check": "pnpm typecheck && pnpm test && pnpm build && pnpm check:lang"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}
