@@ -44,14 +44,17 @@ export interface AgentBusDispatchEnvelope {
 export interface RegistryTabLike {
   tabId?: string;
   accountIndex?: number;
+  isChat?: boolean;
   isChatPage?: boolean;
   isNewChat?: boolean;
+  generating?: boolean;
   isGenerating?: boolean;
   refreshMode?: string;
   autopilotStatus?: string;
   sleeping?: boolean;
   closing?: boolean;
   retainedClosed?: boolean;
+  lastHeartbeatAt?: number;
   updatedAt?: number;
 }
 
@@ -229,16 +232,18 @@ export function computeRemainingQuota(acc: RegistryAccountLike | null | undefine
 export function isTabAvailableForBusDispatch(
   tab: RegistryTabLike | null | undefined,
   now = Date.now(),
-  staleMs = 90000,
+  staleMs = 120000,
 ): boolean {
   if (!tab || !tab.tabId) return false;
   if (tab.closing || tab.retainedClosed || tab.sleeping) return false;
-  if (tab.isChatPage === false) return false;
-  if (tab.isGenerating) return false;
+  const isChat = typeof tab.isChat === 'boolean' ? tab.isChat : tab.isChatPage;
+  if (isChat === false) return false;
+  const isGen = typeof tab.generating === 'boolean' ? tab.generating : tab.isGenerating;
+  if (isGen) return false;
   if (tab.refreshMode === 'quota_wait' || tab.refreshMode === 'google_verify') return false;
   if (tab.autopilotStatus === 'waiting_subagent' || tab.autopilotStatus === 'armed') return false;
-  const updatedAt = Number(tab.updatedAt) || 0;
-  if (updatedAt > 0 && now - updatedAt > staleMs) return false;
+  const heartbeatAt = Number(tab.lastHeartbeatAt ?? tab.updatedAt) || 0;
+  if (heartbeatAt > 0 && now - heartbeatAt > staleMs) return false;
   return true;
 }
 
@@ -293,14 +298,14 @@ export function selectBestTargetTab(
       const aNew = a.isNewChat ? 1 : 0;
       const bNew = b.isNewChat ? 1 : 0;
       if (aNew !== bNew) return bNew - aNew;
-      return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+      return (Number(b.lastHeartbeatAt ?? b.updatedAt) || 0) - (Number(a.lastHeartbeatAt ?? a.updatedAt) || 0);
     });
 
     const chosenTab = idleTabs[0];
     const eff5h = rem5hPct !== null ? rem5hPct : 50;
     const effWeek = remWeekPct !== null ? remWeekPct : 50;
-    // 综合血量评分：5h 剩余权重 0.65，周剩余权重 0.35，新对话页额外 +5 分
-    const score = Number((eff5h * 0.65 + effWeek * 0.35 + (chosenTab.isNewChat ? 5 : 0)).toFixed(2));
+    // 空白新对话页给予 +1000 强优先权，绝不抢占用户已有项目对话；同级再按 5h(65%) + 周(35%) 排序
+    const score = Number((eff5h * 0.65 + effWeek * 0.35 + (chosenTab.isNewChat ? 1000 : 0)).toFixed(2));
 
     candidates.push({
       accountIndex,

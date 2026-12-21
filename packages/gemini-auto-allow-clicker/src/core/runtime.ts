@@ -10410,21 +10410,54 @@ export function bootUserscript(): void {
     }
   }
 
+  function pollPendingAgentBusDispatchForCurrentTab() {
+    if (runtimeDisposed || !IS_TOP) return;
+    const envObj = readAgentBusJsonValue(CONFIG.agentBusDispatchStorageKey, null);
+    if (!envObj || typeof envObj !== 'object') return;
+    const age = Date.now() - (Number(envObj.createdAt) || 0);
+    if (age > 180000) return;
+    if (envObj.targetTabId === TAB_ID && envObj.dispatchId !== lastHandledBusDispatchId) {
+      handleIncomingAgentBusDispatch(envObj);
+    }
+  }
+
+  function showAgentBusDiagnostics() {
+    const cfg = loadAgentBusConfig();
+    const lease = readAgentBusJsonValue(CONFIG.agentBusLeaseStorageKey, null);
+    const state = readAgentBusJsonValue(CONFIG.agentBusStateStorageKey, null);
+    const lastEnv = readAgentBusJsonValue(CONFIG.agentBusDispatchStorageKey, null);
+    const isLeader = Boolean(lease && lease.tabId === TAB_ID);
+    const lines = [
+      `状态: ${cfg.enabled ? '已开启' : '未开启'} | 仓库: ${cfg.owner}/${cfg.repo}`,
+      `当前账号: #${getAccountIndex()} | TabID: ${TAB_ID} | 新对话页: ${isNewChatPage() ? '是' : '否'}`,
+      `Leader 租约: ${lease?.tabId || '无'}（账号 #${lease?.accountIndex ?? '-'}，本页${isLeader ? '是' : '非'}Leader）`,
+      `排除主账号: ${cfg.masterAccountIndex !== null ? `#${cfg.masterAccountIndex}` : '无'}`,
+      `已记录分支数: ${state?.shas ? Object.keys(state.shas).length : 0}`,
+      `最近派单: ${lastEnv ? `${lastEnv.taskId} -> 账号 #${lastEnv.targetAccountIndex} (Tab ${lastEnv.targetTabId})` : '暂无'}`,
+    ];
+    window.alert(lines.join('\n'));
+  }
+
   function startAgentBusLoop() {
     if (!IS_TOP) return;
+    // 每个标签页每 5 秒兜底检查一次发给自己的派单信箱（防后台 Tab 漏接 GM 事件）
+    managedSetInterval(() => {
+      pollPendingAgentBusDispatchForCurrentTab();
+    }, 5000);
     managedSetInterval(() => {
       const cfg = loadAgentBusConfig();
       if (cfg.enabled && cfg.token) {
         void runAgentBusLeaderTick();
       }
     }, 15000);
-    // 启动 4 秒后做一次首轮探活
+    // 启动 3 秒后立刻做一次首轮探活与收件检查
     managedSetTimeout(() => {
+      pollPendingAgentBusDispatchForCurrentTab();
       const cfg = loadAgentBusConfig();
       if (cfg.enabled && cfg.token) {
         void runAgentBusLeaderTick();
       }
-    }, 4000);
+    }, 3000);
   }
 
   function registerShortcutsAndMenu() {
@@ -10441,6 +10474,7 @@ export function bootUserscript(): void {
         openUsage: () => window.open(getUsageUrl(), '_blank', 'noopener,noreferrer'),
         configAgentBus: () => promptConfigureAgentBus(),
         toggleAgentBus: () => toggleAgentBusEnabled(),
+        diagAgentBus: () => showAgentBusDiagnostics(),
         syncAgentBusQuota: () => {
           void syncQuotaSnapshotToAgentBus(true).then((ok) => {
             window.alert(
@@ -10487,6 +10521,7 @@ export function bootUserscript(): void {
         bindMenu('配置 Agent Bus（仓库 / PAT / 排除主账号）', 'configAgentBus');
         bindMenu('开启 / 关闭 Agent Bus 自动接单', 'toggleAgentBus');
         bindMenu('立即同步 10 账号额度到 agent-bus', 'syncAgentBusQuota');
+        bindMenu('查看 Agent Bus 状态与诊断', 'diagAgentBus');
         bindMenu('重置悬浮栏位置', 'resetUiPos');
       }
     }
