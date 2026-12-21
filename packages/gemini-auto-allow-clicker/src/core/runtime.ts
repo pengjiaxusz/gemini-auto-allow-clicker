@@ -11,6 +11,7 @@ import {
 } from './url';
 import {
   detectActiveSubagentIndicator as detectActiveSubagentIndicatorCore,
+  extractReadableTextExcluding as extractReadableTextExcludingCore,
   matchNativeSubagentRunningText as matchNativeSubagentRunningTextCore,
 } from './subagent';
 import { parseLastLineSentinel as parseLastLineSentinelCore } from './sentinel';
@@ -3920,22 +3921,10 @@ export function bootUserscript(): void {
         }
         // 存在正文占位节点但内容全为空时（如挂起态/思考中），禁止 fallback 抓取思考步骤或子智能体日志
         if (hasContentPlaceholder) continue;
-        // 无正文占位节点时，排除思考容器、插件 UI 与子智能体抽屉后再读取兜底文本
-        let fallbackText = '';
-        if (typeof turnEl.cloneNode === 'function') {
-          const clone = turnEl.cloneNode(true);
-          if (clone && typeof clone.querySelectorAll === 'function') {
-            const excluded = clone.querySelectorAll(
-              `${THOUGHT_CONTAINER_SELECTOR}, [${UI_ATTR}], .subagent-drawer, .subagent-content`,
-            );
-            for (const node of excluded) {
-              node.remove?.();
-            }
-          }
-          fallbackText = extractReadableNodeText(clone);
-        } else if (!turnEl.querySelector?.(THOUGHT_CONTAINER_SELECTOR)) {
-          fallbackText = extractReadableNodeText(turnEl);
-        }
+        // 无正文占位节点时，直接在实时 DOM 上排除思考容器、插件 UI 与子智能体抽屉并读取可读文本，
+        // 避免离屏 cloneNode 导致浏览器 innerText 退化为无换行的 textContent 进而吞掉末行哨兵
+        const excludedFallbackSelector = `${THOUGHT_CONTAINER_SELECTOR}, [${UI_ATTR}], .subagent-drawer, .subagent-content`;
+        const fallbackText = extractReadableTextExcludingCore(turnEl, excludedFallbackSelector);
         if (fallbackText) {
           return { count: turns.length, el: turnEl, text: fallbackText };
         }

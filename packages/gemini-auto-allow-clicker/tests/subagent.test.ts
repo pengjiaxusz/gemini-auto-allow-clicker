@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  THOUGHT_CONTAINER_SELECTOR,
   detectActiveSubagentIndicator,
+  extractReadableTextExcluding,
   matchInterruptedPendingHeaderText,
   matchNativeSubagentCompletedText,
   matchNativeSubagentRunningText,
 } from '../src/core/subagent';
+import { parseLastLineSentinel } from '../src/core/sentinel';
 
 const UI_ATTR = 'data-gemini-auto-allow-ui';
 
@@ -332,5 +335,84 @@ describe('原生子智能体运行指示器检测（TypeScript 模块）', () =>
     `;
     expect(detectActiveSubagentIndicator([document], UI_ATTR)).toBeNull();
   });
-});
 
+  it('Neon 无 message-content 结构下直接读取实时节点 innerText 保留分段换行并识别末行等待子任务哨兵', () => {
+    document.body.innerHTML = `
+      <section data-message-author-role="model" class="x9f619 xng3xce xc342km">
+        <div class="x9f619 xeuugli xng3xce">
+          <p class="x9f619 xeuugli xj0a0fe"><span>目前上游 unbound-ui 实现子代理正在等待界面审批继续执行。</span></p>
+          <p class="x9f619 xeuugli xj0a0fe"><span>【等待子任务：上游 unbound-ui 子代理等待界面审批继续执行，Spec #3473 与工单 #3474–#3477 已就绪】</span></p>
+        </div>
+      </section>
+    `;
+    const turn = document.querySelector('section[data-message-author-role="model"]') as HTMLElement;
+    // 模拟真实 Chromium 行为：仅在已挂载的实时节点上 innerText 保留块级换行；若误用 cloneNode 离屏克隆则失败
+    Object.defineProperty(turn, 'innerText', {
+      configurable: true,
+      get() {
+        return Array.from(turn.querySelectorAll('p'))
+          .map((p) => (p.textContent || '').trim())
+          .join('\n');
+      },
+    });
+    turn.cloneNode = () => {
+      throw new Error('should not clone live turn node');
+    };
+
+    const excludedSelector = `${THOUGHT_CONTAINER_SELECTOR}, [${UI_ATTR}], .subagent-drawer, .subagent-content`;
+    const extracted = extractReadableTextExcluding(turn, excludedSelector);
+    const sentinel = parseLastLineSentinel(extracted);
+
+    expect(sentinel).toEqual({
+      type: 'waiting_subagent',
+      rawLine: '【等待子任务：上游 unbound-ui 子代理等待界面审批继续执行，Spec #3473 与工单 #3474–#3477 已就绪】',
+      reason: '上游 unbound-ui 子代理等待界面审批继续执行，Spec #3473 与工单 #3474–#3477 已就绪',
+    });
+  });
+
+  it('混合思考步骤与正文段落时排除思考容器且保留正文分段换行，纯思考容器返回空文本', () => {
+    document.body.innerHTML = `
+      <section data-message-author-role="model">
+        <spark-thinking-steps>
+          <div>思考过程：准备等待子代理</div>
+        </spark-thinking-steps>
+        <div class="subagent-drawer"><p>后台日志文本</p></div>
+        <div data-gemini-auto-allow-ui="1">插件按钮文案</div>
+        <div class="response-body">
+          <p>已完成工单拆分并启动并行子代理。</p>
+          <p><span>【等待子任务：等待审批通过】</span></p>
+        </div>
+      </section>
+    `;
+    const turn = document.querySelector('section[data-message-author-role="model"]') as HTMLElement;
+    const responseBody = turn.querySelector('.response-body') as HTMLElement;
+    Object.defineProperty(responseBody, 'innerText', {
+      configurable: true,
+      get() {
+        return Array.from(responseBody.querySelectorAll('p'))
+          .map((p) => (p.textContent || '').trim())
+          .join('\n');
+      },
+    });
+
+    const excludedSelector = `${THOUGHT_CONTAINER_SELECTOR}, [${UI_ATTR}], .subagent-drawer, .subagent-content`;
+    const extracted = extractReadableTextExcluding(turn, excludedSelector);
+    expect(extracted).not.toContain('思考过程');
+    expect(extracted).not.toContain('后台日志文本');
+    expect(extracted).not.toContain('插件按钮文案');
+    expect(parseLastLineSentinel(extracted)).toEqual({
+      type: 'waiting_subagent',
+      rawLine: '【等待子任务：等待审批通过】',
+      reason: '等待审批通过',
+    });
+
+    document.body.innerHTML = `
+      <section data-message-author-role="model">
+        <spark-thinking-steps><div>仅思考步骤</div></spark-thinking-steps>
+        <div class="subagent-content"><div>仅子代理卡片</div></div>
+      </section>
+    `;
+    const thoughtOnlyTurn = document.querySelector('section[data-message-author-role="model"]') as HTMLElement;
+    expect(extractReadableTextExcluding(thoughtOnlyTurn, excludedSelector)).toBe('');
+  });
+});

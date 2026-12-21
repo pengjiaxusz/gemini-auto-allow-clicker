@@ -103,6 +103,39 @@ export function extractReadableNodeText(el: Element | null | undefined): string 
   return String(el.textContent || '').trim();
 }
 
+// 在实时 DOM 节点上递归提取可读文本并跳过排除容器，避免离屏 cloneNode 导致 innerText 退化为无换行 textContent
+export function extractReadableTextExcluding(
+  el: Element | null | undefined,
+  excludedSelector: string,
+): string {
+  if (!el || !isElementVisibleForResponse(el)) return '';
+  if (excludedSelector && typeof el.matches === 'function' && el.matches(excludedSelector)) {
+    return '';
+  }
+  if (!excludedSelector || (typeof el.querySelector === 'function' && !el.querySelector(excludedSelector))) {
+    return extractReadableNodeText(el);
+  }
+
+  const parts: string[] = [];
+  const rawChildren: ArrayLike<Node | Element> =
+    el.childNodes && el.childNodes.length > 0 ? el.childNodes : el.children || [];
+  for (let i = 0; i < rawChildren.length; i += 1) {
+    const child = rawChildren[i];
+    if (!child) continue;
+    const nodeType = (child as Node).nodeType;
+    if (nodeType === 3) {
+      const text = String(child.textContent || '').trim();
+      if (text) parts.push(text);
+      continue;
+    }
+    if (nodeType === 1 || typeof (child as Element).querySelector === 'function') {
+      const childText = extractReadableTextExcluding(child as Element, excludedSelector);
+      if (childText) parts.push(childText);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
 function isVisibleModelTurnNode(el: Element | null | undefined, uiAttr: string): boolean {
   if (!el || !isElementVisibleForResponse(el)) return false;
   if (el.closest?.(`[${uiAttr}]`)) return false;
