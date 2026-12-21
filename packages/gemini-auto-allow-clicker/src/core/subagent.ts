@@ -276,13 +276,13 @@ export function detectInterruptedPendingTurn(
   }
 
   // 2. 兜底信号：容器仍挂 processing-state-visible、本条无子智能体状态行、且存在空抽屉的子智能体卡片
-  const hasProcessingVisible = Boolean(
-    latestTurn.querySelector('.processing-state-visible'),
-  );
+  const hasProcessingVisible =
+    Array.from(latestTurn.querySelectorAll('.processing-state-visible')).length > 0;
   const hasEmptySubagentDrawer = subagentCards.some((card) => {
-    const drawer = card.querySelector('.subagent-drawer');
-    if (!drawer) return false;
-    return !normalizeSubagentIndicatorText(extractReadableNodeText(drawer));
+    if (typeof card.querySelectorAll !== 'function') return false;
+    const drawers = Array.from(card.querySelectorAll('.subagent-drawer'));
+    if (drawers.length === 0) return false;
+    return drawers.some((drawer) => !normalizeSubagentIndicatorText(extractReadableNodeText(drawer)));
   });
 
   if (hasProcessingVisible && !rowState.hasAnyRow && subagentCount > 0 && hasEmptySubagentDrawer) {
