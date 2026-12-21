@@ -4347,6 +4347,10 @@ export function bootUserscript(): void {
 
   function triggerSendWithRetry(inputEl, textToSend, writeMethod, prevUserTurnCount, onDone, sendOpts = {}) {
     let round = 0;
+    const startedOnNewChat = isNewChatPage();
+
+    const checkSendConfirmed = (el) =>
+      (startedOnNewChat && isChatPage()) || hasAutopilotSendSucceeded(el, prevUserTurnCount);
 
     const finish = (ok, detail) => {
       autopilotSendInFlight = false;
@@ -4363,7 +4367,7 @@ export function bootUserscript(): void {
         return;
       }
 
-      if (hasAutopilotSendSucceeded(inputEl, prevUserTurnCount)) {
+      if (checkSendConfirmed(inputEl)) {
         finish(true, writeMethod);
         return;
       }
@@ -4384,7 +4388,7 @@ export function bootUserscript(): void {
         let verifyCheck = 0;
         const checkSent = () => {
           verifyCheck += 1;
-          if (hasAutopilotSendSucceeded(inputEl, prevUserTurnCount)) {
+          if (checkSendConfirmed(inputEl)) {
             log(
               `Autopilot 已确认发出 "${textToSend.slice(0, 24)}${
                 textToSend.length > 24 ? '…' : ''
@@ -4419,7 +4423,7 @@ export function bootUserscript(): void {
 
       const tryClickSend = () => {
         btnAttempt += 1;
-        if (hasAutopilotSendSucceeded(inputEl, prevUserTurnCount)) {
+        if (checkSendConfirmed(inputEl)) {
           finish(true, writeMethod);
           return;
         }
@@ -4430,7 +4434,7 @@ export function bootUserscript(): void {
           // 最后一轮若点击按钮后仍卡住，同时补一次 Enter 兜底
           if (round === CONFIG.autopilotSendMaxRounds) {
             window.setTimeout(() => {
-              if (!hasAutopilotSendSucceeded(inputEl, prevUserTurnCount)) {
+              if (!checkSendConfirmed(inputEl)) {
                 dispatchEnterToSubmit(inputEl);
               }
             }, 350);
@@ -10179,6 +10183,11 @@ export function bootUserscript(): void {
       (ok, detail) => {
         if (ok) {
           log(`Agent Bus 任务 ${envelope.taskId} 已自动发送并唤醒执行`);
+        } else if (detail === 'send_not_verified') {
+          // 文本已写入输入框并触发过发送，后台页可能仅因渲染节流延迟确认；严禁跨账号故障转移导致重复派单
+          log(
+            `Agent Bus 任务 ${envelope.taskId} 已写入输入框但后台校验暂未确认（${detail}），留在本页等待自动续跑兜底，不触发跨账号重复派单`,
+          );
         } else {
           log(`Agent Bus 任务 ${envelope.taskId} 自动发送失败（${detail}），触发故障转移`);
           triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
