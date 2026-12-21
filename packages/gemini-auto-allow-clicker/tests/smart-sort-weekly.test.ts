@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { computeWeeklyUrgencyBoost } from '../src/core/smartSort';
+import {
+  computeWeeklyUrgencyBoost,
+  getDefaultSortOrderForMode,
+  normalizeSortOrder,
+  toggleSortOrder,
+} from '../src/core/smartSort';
 
 const BASE_NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 const PACING_CONFIG = {
@@ -159,5 +164,22 @@ describe('智能排序周额度临期重置与防浪费提权（smartSort）', (
     expect(noWeekReset.scoreBonus).toBe(0);
     expect(noWeekReset.liftToTier2).toBe(false);
     expect(noWeekReset.promoteToTier1).toBe(false);
+  });
+});
+
+describe('排序方向默认规则与翻转辅助（smartSort）', () => {
+  it('按排序模式返回自然默认方向并支持合法值归一化与翻转', () => {
+    expect(getDefaultSortOrderForMode('index')).toBe('asc');
+    expect(getDefaultSortOrderForMode('smart')).toBe('desc');
+    expect(getDefaultSortOrderForMode('five_hour')).toBe('desc');
+    expect(getDefaultSortOrderForMode('weekly')).toBe('desc');
+
+    expect(normalizeSortOrder('asc', 'smart')).toBe('asc');
+    expect(normalizeSortOrder('desc', 'index')).toBe('desc');
+    expect(normalizeSortOrder('invalid', 'index')).toBe('asc');
+    expect(normalizeSortOrder(null, 'weekly')).toBe('desc');
+
+    expect(toggleSortOrder('asc')).toBe('desc');
+    expect(toggleSortOrder('desc')).toBe('asc');
   });
 });

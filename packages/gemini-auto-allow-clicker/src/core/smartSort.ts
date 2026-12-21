@@ -5,7 +5,22 @@ import {
   type WeeklyPacingResult,
 } from './pacing';
 
-// 账号智能排序周额度临期重置与防浪费提权计算模块
+// 账号智能排序周额度临期重置与防浪费提权计算模块（含排序方向归一化辅助函数）
+
+export type SortDirection = 'asc' | 'desc';
+
+export function getDefaultSortOrderForMode(mode: string): SortDirection {
+  return mode === 'index' ? 'asc' : 'desc';
+}
+
+export function normalizeSortOrder(raw: unknown, mode: string): SortDirection {
+  if (raw === 'asc' || raw === 'desc') return raw;
+  return getDefaultSortOrderForMode(mode);
+}
+
+export function toggleSortOrder(order: SortDirection): SortDirection {
+  return order === 'asc' ? 'desc' : 'asc';
+}
 
 export interface WeeklyUrgencyBoostResult {
   scoreBonus: number;

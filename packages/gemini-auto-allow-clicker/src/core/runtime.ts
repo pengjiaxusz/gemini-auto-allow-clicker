@@ -15,7 +15,12 @@ import {
 } from './subagent';
 import { parseLastLineSentinel as parseLastLineSentinelCore } from './sentinel';
 import { evaluateWeeklyPacingCore } from './pacing';
-import { computeWeeklyUrgencyBoost as computeWeeklyUrgencyBoostCore } from './smartSort';
+import {
+  computeWeeklyUrgencyBoost as computeWeeklyUrgencyBoostCore,
+  getDefaultSortOrderForMode as getDefaultSortOrderForModeCore,
+  normalizeSortOrder as normalizeSortOrderCore,
+  toggleSortOrder as toggleSortOrderCore,
+} from './smartSort';
 import {
   computeGoogleVerifyDeferMs as computeGoogleVerifyDeferMsCore,
   findBlockingGoogleVerifyTab as findBlockingGoogleVerifyTabCore,
@@ -438,6 +443,7 @@ export function bootUserscript(): void {
     smartSortResetHorizonMin: 180, // 重置距离压力归一化基准（180 分钟 / 3 小时）
     smartSortIdleBonus: 40, // 无进行中会话（空闲账号）的组内优先加分
     sortModeStorageKey: '__GEMINI_AUTO_ALLOW_SORT_MODE_V1__',
+    sortOrderStorageKey: '__GEMINI_AUTO_ALLOW_SORT_ORDER_V1__',
     panelViewModeStorageKey: '__GEMINI_AUTO_ALLOW_PANEL_VIEW_MODE_V1__',
     statusFilterStorageKey: '__GEMINI_AUTO_ALLOW_STATUS_FILTER_V1__',
     weeklyCycleMs: 7 * 24 * 60 * 60 * 1000, // 周重置完整周期（7 天）
@@ -842,6 +848,7 @@ export function bootUserscript(): void {
   let viewTabStatusBtnEl = null;
   let accountsHeaderEl = null;
   let sortCycleBtnEl = null;
+  let sortOrderBtnEl = null;
   let sortMenuEl = null;
   let sortMenuOpen = false;
   let accountsListEl = null;
@@ -1052,6 +1059,31 @@ export function bootUserscript(): void {
   }
 
   let accountSortMode = loadAccountSortMode();
+
+  function loadAccountSortOrder(mode = accountSortMode) {
+    try {
+      const saved = localStorage.getItem(CONFIG.sortOrderStorageKey);
+      if (saved === 'asc' || saved === 'desc') return saved;
+    } catch {}
+    const gmSaved = readGmStorageRaw(CONFIG.sortOrderStorageKey);
+    if (gmSaved === 'asc' || gmSaved === 'desc') {
+      try {
+        localStorage.setItem(CONFIG.sortOrderStorageKey, gmSaved);
+      } catch {}
+      return gmSaved;
+    }
+    return getDefaultSortOrderForModeCore(mode);
+  }
+
+  function saveAccountSortOrder(order) {
+    const normalized = normalizeSortOrderCore(order, accountSortMode);
+    try {
+      localStorage.setItem(CONFIG.sortOrderStorageKey, normalized);
+    } catch {}
+    writeGmStorageRaw(CONFIG.sortOrderStorageKey, normalized);
+  }
+
+  let accountSortOrder = loadAccountSortOrder(accountSortMode);
 
   function loadPanelViewMode() {
     try {
@@ -2548,7 +2580,7 @@ export function bootUserscript(): void {
       });
     }
 
-    sortAccountsByMode(list, accountSortMode, now);
+    sortAccountsByMode(list, accountSortMode, now, accountSortOrder);
     return list;
   }
 
@@ -2761,7 +2793,14 @@ export function bootUserscript(): void {
     };
   }
 
-  function sortAccountsByMode(list, mode = accountSortMode, now = Date.now()) {
+  function sortAccountsByMode(list, mode = accountSortMode, now = Date.now(), order) {
+    const resolvedOrder =
+      order === 'asc' || order === 'desc'
+        ? order
+        : mode === accountSortMode
+        ? accountSortOrder
+        : getDefaultSortOrderForModeCore(mode);
+    const dir = resolvedOrder === 'asc' ? 1 : -1;
     const numIdx = (x) => Number(x?.index) || 0;
     const rem5h = (x) =>
       typeof x?.fiveHourUsedPct === 'number' && !Number.isNaN(x.fiveHourUsedPct)
@@ -2777,16 +2816,20 @@ export function bootUserscript(): void {
     };
 
     if (mode === 'index') {
-      list.sort((a, b) => numIdx(a) - numIdx(b));
+      list.sort((a, b) => dir * (numIdx(a) - numIdx(b)));
       return;
     }
 
     if (mode === 'five_hour') {
       list.sort((a, b) => {
-        const diff = rem5h(b) - rem5h(a);
-        if (Math.abs(diff) > 0.05) return diff;
+        const ra = rem5h(a);
+        const rb = rem5h(b);
+        // 无数据账号在升序与降序下均稳定置底
+        if ((ra < 0) !== (rb < 0)) return ra < 0 ? 1 : -1;
+        const diff = ra - rb;
+        if (Math.abs(diff) > 0.05) return dir * diff;
         const rDiff = resetMsOf(a) - resetMsOf(b);
-        if (rDiff !== 0) return rDiff;
+        if (rDiff !== 0) return resolvedOrder === 'desc' ? rDiff : -rDiff;
         return numIdx(a) - numIdx(b);
       });
       return;
@@ -2794,23 +2837,30 @@ export function bootUserscript(): void {
 
     if (mode === 'weekly') {
       list.sort((a, b) => {
-        const diff = remWeek(b) - remWeek(a);
-        if (Math.abs(diff) > 0.05) return diff;
-        const fDiff = rem5h(b) - rem5h(a);
-        if (Math.abs(fDiff) > 0.05) return fDiff;
+        const wa = remWeek(a);
+        const wb = remWeek(b);
+        // 无数据账号在升序与降序下均稳定置底
+        if ((wa < 0) !== (wb < 0)) return wa < 0 ? 1 : -1;
+        const diff = wa - wb;
+        if (Math.abs(diff) > 0.05) return dir * diff;
+        const fDiff = rem5h(a) - rem5h(b);
+        if (Math.abs(fDiff) > 0.05) return dir * fDiff;
         return numIdx(a) - numIdx(b);
       });
       return;
     }
 
-    // 默认：智能防浪费排序
+    // 默认：智能防浪费排序（支持降序高优先在前 / 升序低优先在前，无数据账号稳定置底）
     const scoreCache = new Map();
     for (const acc of list) {
       scoreCache.set(acc.index, computeSmartAccountScore(acc, now).score);
     }
     list.sort((a, b) => {
-      const diff = (scoreCache.get(b.index) ?? -9999) - (scoreCache.get(a.index) ?? -9999);
-      if (Math.abs(diff) > 0.01) return diff;
+      const sa = scoreCache.get(a.index) ?? -9999;
+      const sb = scoreCache.get(b.index) ?? -9999;
+      if ((sa <= -2000) !== (sb <= -2000)) return sa <= -2000 ? 1 : -1;
+      const diff = sa - sb;
+      if (Math.abs(diff) > 0.01) return dir * diff;
       return numIdx(a) - numIdx(b);
     });
   }
@@ -3505,8 +3555,9 @@ export function bootUserscript(): void {
         try {
           handleIncomingFocusRequest(JSON.parse(e.newValue));
         } catch {}
-      } else if (e.key === CONFIG.sortModeStorageKey) {
+      } else if (e.key === CONFIG.sortModeStorageKey || e.key === CONFIG.sortOrderStorageKey) {
         accountSortMode = loadAccountSortMode();
+        accountSortOrder = loadAccountSortOrder(accountSortMode);
         updateSortBarUI();
         if (sortMenuOpen) renderSortDropdownMenu();
         updateUsageUI(true);
@@ -7683,6 +7734,16 @@ export function bootUserscript(): void {
     sortCycleBtnEl.setAttribute('aria-expanded', sortMenuOpen ? 'true' : 'false');
     sortCycleBtnEl.style.background = sortMenuOpen ? 'rgba(255, 255, 255, 0.1)' : 'transparent';
     sortCycleBtnEl.style.color = sortMenuOpen ? '#fafafa' : '#a1a1aa';
+
+    if (sortOrderBtnEl) {
+      const isAsc = accountSortOrder === 'asc';
+      sortOrderBtnEl.textContent = isAsc ? '↑' : '↓';
+      const orderText = isAsc ? '升序' : '倒序';
+      const nextOrderText = isAsc ? '倒序' : '升序';
+      sortOrderBtnEl.title = `当前排序方向：${orderText}（点击切换为${nextOrderText}）`;
+      sortOrderBtnEl.setAttribute('aria-label', `切换排序方向，当前${orderText}`);
+      sortOrderBtnEl.setAttribute('data-sort-order', accountSortOrder);
+    }
   }
 
   function positionSortDropdownMenu() {
@@ -7831,12 +7892,30 @@ export function bootUserscript(): void {
 
   function setAccountSortMode(mode) {
     if (!SORT_MODES.some((m) => m.key === mode)) return;
+    const modeChanged = accountSortMode !== mode;
     accountSortMode = mode;
     saveAccountSortMode(mode);
+    if (modeChanged) {
+      accountSortOrder = getDefaultSortOrderForModeCore(mode);
+      saveAccountSortOrder(accountSortOrder);
+    }
     updateSortBarUI();
     if (sortMenuOpen) renderSortDropdownMenu();
     updateUsageUI(true);
-    log(`账号列表排序已切换为: ${mode}`);
+    log(`账号列表排序已切换为: ${mode} (${accountSortOrder})`);
+  }
+
+  function setAccountSortOrder(order) {
+    const normalized = normalizeSortOrderCore(order, accountSortMode);
+    accountSortOrder = normalized;
+    saveAccountSortOrder(normalized);
+    updateSortBarUI();
+    updateUsageUI(true);
+    log(`账号列表排序方向已切换为: ${normalized}`);
+  }
+
+  function toggleAccountSortOrder() {
+    setAccountSortOrder(toggleSortOrderCore(accountSortOrder));
   }
 
   function cycleAccountSortMode() {
@@ -9590,8 +9669,51 @@ export function bootUserscript(): void {
       toggleSortDropdownMenu();
     });
 
+    const sortOrderBtn = document.createElement('button');
+    sortOrderBtn.type = 'button';
+    sortOrderBtn.setAttribute(UI_ATTR, 'sort-order-btn');
+    Object.assign(sortOrderBtn.style, {
+      border: 'none',
+      background: 'transparent',
+      color: '#a1a1aa',
+      fontSize: '11px',
+      fontWeight: '600',
+      fontFamily: 'inherit',
+      padding: '2px 5px',
+      borderRadius: '5px',
+      cursor: 'pointer',
+      flexShrink: '0',
+      lineHeight: '1',
+      transition: 'background 0.14s ease, color 0.14s ease',
+      userSelect: 'none',
+      WebkitTapHighlightColor: 'transparent',
+    });
+    sortOrderBtn.addEventListener('mouseenter', () => {
+      sortOrderBtn.style.background = 'rgba(255, 255, 255, 0.08)';
+      sortOrderBtn.style.color = '#fafafa';
+    });
+    sortOrderBtn.addEventListener('mouseleave', () => {
+      sortOrderBtn.style.background = 'transparent';
+      sortOrderBtn.style.color = '#a1a1aa';
+    });
+    sortOrderBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeSortDropdownMenu();
+      toggleAccountSortOrder();
+    });
+
+    const sortControlsWrap = document.createElement('div');
+    Object.assign(sortControlsWrap.style, {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '2px',
+      flexShrink: '0',
+    });
+    sortControlsWrap.appendChild(sortCycleBtn);
+    sortControlsWrap.appendChild(sortOrderBtn);
+
     sectionBar.appendChild(accSectionHeader);
-    sectionBar.appendChild(sortCycleBtn);
+    sectionBar.appendChild(sortControlsWrap);
 
     const accList = document.createElement('div');
     accList.setAttribute(UI_ATTR, 'accounts-list');
@@ -9746,6 +9868,7 @@ export function bootUserscript(): void {
     viewTabStatusBtnEl = viewTabStatusBtn;
     accountsHeaderEl = accSectionHeader;
     sortCycleBtnEl = sortCycleBtn;
+    sortOrderBtnEl = sortOrderBtn;
     accountsListEl = accList;
 
     // 防止手机端轻点折叠胶囊后，浏览器延迟派发的穿透 click 误点到展开面板顶部按钮
@@ -10289,6 +10412,8 @@ export function bootUserscript(): void {
       saveStatusFilter,
       setStatusFilter,
       setAccountSortMode,
+      setAccountSortOrder,
+      toggleAccountSortOrder,
       openSortDropdownMenu,
       closeSortDropdownMenu,
       toggleSortDropdownMenu,
@@ -10298,6 +10423,7 @@ export function bootUserscript(): void {
         panelViewMode,
         activeStatusFilter,
         accountSortMode,
+        accountSortOrder,
         sortMenuOpen,
         collapsedStatusCategories: Array.from(collapsedStatusCategories),
       }),
