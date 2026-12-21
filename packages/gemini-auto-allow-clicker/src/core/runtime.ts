@@ -15,6 +15,10 @@ import {
 } from './subagent';
 import { parseLastLineSentinel as parseLastLineSentinelCore } from './sentinel';
 import { evaluateWeeklyPacingCore } from './pacing';
+import {
+  computeGoogleVerifyDeferMs as computeGoogleVerifyDeferMsCore,
+  findBlockingGoogleVerifyTab as findBlockingGoogleVerifyTabCore,
+} from './refreshGuard';
 import { mountWeeklyPacingBarElement } from '../ui/components/WeeklyPacingBar';
 import { renderGoogleVerifyBanner } from '../ui/components/GoogleVerifyBanner';
 
@@ -861,6 +865,8 @@ export function bootUserscript(): void {
   let refreshMode = 'normal';
   let nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
   let refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
+  let refreshDeferredByVerify = false;
   let reloadAttemptInFlight = false;
   let quotaHasExactTime = false;
   let quotaResetLabel = '';
@@ -2808,6 +2814,34 @@ export function bootUserscript(): void {
 
     const runCriticalSection = () => {
       const now = Date.now();
+      // 若跨账号注册表中存在其他存活的谷歌人机验证页，先暂缓刷新避免连环撞入 /sorry
+      const verifyBlocker = findBlockingGoogleVerifyTabCore(readAccountRegistry(), {
+        currentTabId: TAB_ID,
+        now,
+        heartbeatStaleMs: CONFIG.tabHeartbeatStaleMs,
+        closedGraceMs: CONFIG.closedTabGraceMs,
+      });
+      if (verifyBlocker) {
+        const deferMs = computeGoogleVerifyDeferMsCore({
+          baseDeferMs: 15 * 1000,
+          jitterMs: getRandomInt(
+            CONFIG.globalRefreshJitterMinMs,
+            CONFIG.globalRefreshJitterMaxMs
+          ),
+        });
+        nextRefreshAt = Math.max(nextRefreshAt, now + deferMs);
+        refreshDeferredByVerify = true;
+        refreshQueuedByGlobal = false;
+        log(
+          `检测到其他标签页（#${verifyBlocker.accountIndex}）正处于谷歌人机验证中，暂缓本 Tab [${reasonLabel}] 自动刷新，${Math.ceil(
+            deferMs / 1000
+          )}s 后复检`
+        );
+        updateToggleUI();
+        return false;
+      }
+
+      refreshDeferredByVerify = false;
       const rec = readGlobalRefreshRecord();
       const elapsed = now - rec.lastRefreshAt;
 
@@ -2832,6 +2866,7 @@ export function bootUserscript(): void {
       }
 
       refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
       writeGlobalRefreshRecord({
         lastRefreshAt: now,
         lastTabId: TAB_ID,
@@ -6171,6 +6206,7 @@ export function bootUserscript(): void {
   function resetNormalRefresh(reason = '') {
     refreshMode = 'normal';
     refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
     quotaHasExactTime = false;
     quotaResetLabel = '';
     lastStuckDebugKey = '';
@@ -6199,6 +6235,7 @@ export function bootUserscript(): void {
       ) {
         refreshMode = 'quota_wait';
         refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
         quotaHasExactTime = true;
         quotaResetLabel = parsedTime.label;
         nextRefreshAt = targetAt;
@@ -6209,6 +6246,7 @@ export function bootUserscript(): void {
     } else if (refreshMode !== 'quota_wait') {
       refreshMode = 'quota_wait';
       refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
       quotaHasExactTime = false;
       quotaResetLabel = '';
       nextRefreshAt = now + CONFIG.quotaPollIntervalMs;
@@ -6237,6 +6275,7 @@ export function bootUserscript(): void {
     if (refreshMode !== 'stuck_watch') {
       refreshMode = 'stuck_watch';
       refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
       nextRefreshAt = Math.min(nextRefreshAt, targetTime);
       log(
         `连续 ${Math.round(
@@ -6566,6 +6605,7 @@ export function bootUserscript(): void {
       cancelPendingAutopilot('脚本已暂停');
       refreshMode = 'normal';
       refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
       quotaHasExactTime = false;
       quotaResetLabel = '';
       lastStuckDebugKey = '';
@@ -7253,7 +7293,7 @@ export function bootUserscript(): void {
     }
 
     const isStuckWatch = IS_TOP && CONFIG.enableAutoRefresh && refreshMode === 'stuck_watch';
-    const prefixTag = isStuckWatch ? '卡住 ' : refreshQueuedByGlobal ? '排队 ' : '';
+    const prefixTag = refreshDeferredByVerify ? '等验证 ' : isStuckWatch ? '卡住 ' : refreshQueuedByGlobal ? '排队 ' : '';
     const refreshSuffix =
       IS_TOP && CONFIG.enableAutoRefresh
         ? `${prefixTag}${formatRemaining(nextRefreshAt - Date.now())}`
@@ -9817,6 +9857,7 @@ export function bootUserscript(): void {
     if (refreshMode === 'stuck_watch') {
       nextRefreshAt = now + CONFIG.stuckRefreshIntervalMs;
       refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
       log(
         `激活当前 Tab（${source}），已重置 ${Math.round(
           CONFIG.stuckRefreshIntervalMs / 60000
@@ -9873,6 +9914,7 @@ export function bootUserscript(): void {
     lastObservedModelMsgChangedAt = 0;
     refreshMode = 'normal';
     refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
     quotaHasExactTime = false;
     quotaResetLabel = '';
     lastStuckDebugKey = '';
@@ -9980,6 +10022,7 @@ export function bootUserscript(): void {
         wasChatPage = onChatPage;
         refreshMode = 'normal';
         refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
         quotaHasExactTime = false;
         quotaResetLabel = '';
         lastStuckDebugKey = '';
@@ -9997,6 +10040,7 @@ export function bootUserscript(): void {
         wasChatPage = false;
         refreshMode = 'normal';
         refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
         quotaHasExactTime = false;
         quotaResetLabel = '';
         lastStuckDebugKey = '';
@@ -10009,6 +10053,7 @@ export function bootUserscript(): void {
       if (autopilotStatus === 'done') {
         refreshMode = 'normal';
         refreshQueuedByGlobal = false;
+      refreshDeferredByVerify = false;
         quotaHasExactTime = false;
         quotaResetLabel = '';
         lastStuckDebugKey = '';
