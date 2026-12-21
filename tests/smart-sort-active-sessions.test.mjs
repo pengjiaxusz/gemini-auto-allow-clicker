@@ -292,3 +292,39 @@ test('场景 4：同等进行中会话数下，重置时间越短的账号优先
   assert.equal(sLater.tier, 2);
   assert.ok(sSooner.score > sLater.score, '同等负载下，距离重置更近的账号应排在前面');
 });
+
+test('场景 5：周额度临期（1–1.5 天内）且有未用盈余的账号获防浪费提权，不再被沉在远期账号之下', () => {
+  const { api, now } = createSandbox();
+  const makeWithWeek = ({ index, fiveHourUsedPct, resetInMin, weeklyUsedPct, weekResetHours, running }) => {
+    const tabs = {};
+    for (let i = 0; i < running; i += 1) {
+      tabs[`r${index}_${i}`] = makeRunningTab(`r${index}_${i}`, now);
+    }
+    return {
+      index,
+      fiveHourUsedPct,
+      weeklyUsedPct,
+      fiveHourResetUtc: resetInMin === null ? null : new Date(now + resetInMin * 60000).toISOString(),
+      weeklyResetUtc: new Date(now + weekResetHours * 3600 * 1000).toISOString(),
+      tabs,
+    };
+  };
+
+  // #3: 5h 剩 100% 仅剩 25m -> Tier 1 必保持第 1
+  const acc3 = makeWithWeek({ index: 3, fiveHourUsedPct: 0, resetInMin: 25, weeklyUsedPct: 36.6, weekResetHours: 83, running: 0 });
+  // #4: 空闲但周重置还有 4d18h，5h 距重置 4h21m
+  const acc4 = makeWithWeek({ index: 4, fiveHourUsedPct: 0, resetInMin: 261, weeklyUsedPct: 20.3, weekResetHours: 114, running: 0 });
+  // #5: 2 进行中但周重置仅剩 1d1h 且还有 28.8% 未用，5h 剩 84% -> 防浪费提权应反超 #4 与 #0
+  const acc5 = makeWithWeek({ index: 5, fiveHourUsedPct: 16, resetInMin: 188, weeklyUsedPct: 71.2, weekResetHours: 25, running: 2 });
+  // #0: 1 进行中，周重置还有 2d11h，5h 剩 63%
+  const acc0 = makeWithWeek({ index: 0, fiveHourUsedPct: 37, resetInMin: 116, weeklyUsedPct: 52.5, weekResetHours: 59, running: 1 });
+  // #2: 2 进行中，周重置仅剩 1d5h 且还有 25.4% 未用，5h 剩 78% -> 应排在 #0（2d11h）之前
+  const acc2 = makeWithWeek({ index: 2, fiveHourUsedPct: 22, resetInMin: 242, weeklyUsedPct: 74.6, weekResetHours: 29, running: 2 });
+
+  const list = [acc0, acc2, acc4, acc5, acc3];
+  api.sortAccountsByMode(list, 'smart', now);
+  const order = list.map((a) => a.index);
+  assert.equal(order[0], 3, '5h 仅剩 25m 满额的 #3 仍应稳居第一');
+  assert.ok(order.indexOf(5) < order.indexOf(4), '1d1h 临期高盈余的 #5 应排在 4d18h 远期空闲号 #4 之前');
+  assert.ok(order.indexOf(2) < order.indexOf(0), '1d5h 临期的 #2 应排在 2d11h 的 #0 之前');
+});
