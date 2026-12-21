@@ -482,3 +482,53 @@ test('排序按钮点击展开下拉菜单，选择模式后立即生效并关�
   document.dispatchEvent({ type: 'pointerdown', target: body });
   assert.equal(api.getPanelViewState().sortMenuOpen, false, '点击外部区域应关闭下拉菜单');
 });
+
+test('排序方向切换按钮支持全部模式升序/倒序实时重排，切换模式自动对齐默认方向且无数据置底', () => {
+  const { api, body, now } = createSandbox();
+  api.mountToggleUI();
+
+  const orderBtn = findAll(body, (n) => n.getAttribute?.('data-gemini-auto-allow-ui') === 'sort-order-btn')[0];
+  assert.ok(orderBtn, '应渲染排序方向切换按钮');
+  assert.equal(api.getPanelViewState().accountSortMode, 'smart');
+  assert.equal(api.getPanelViewState().accountSortOrder, 'desc', '智能排序默认应为降序');
+  assert.equal(orderBtn.textContent, '↓');
+
+  // 点击切换为升序
+  orderBtn.click();
+  assert.equal(api.getPanelViewState().accountSortOrder, 'asc');
+  assert.equal(orderBtn.textContent, '↑');
+
+  // 切换至账号模式自动对齐为升序，再点击翻转为倒序
+  api.setAccountSortMode('index');
+  assert.equal(api.getPanelViewState().accountSortOrder, 'asc', '账号编号排序默认应为升序');
+  const idxList = [{ index: 2 }, { index: 0 }, { index: 5 }];
+  api.sortAccountsByMode(idxList, 'index', now);
+  assert.deepEqual(idxList.map((a) => a.index), [0, 2, 5]);
+
+  orderBtn.click();
+  assert.equal(api.getPanelViewState().accountSortOrder, 'desc');
+  api.sortAccountsByMode(idxList, 'index', now);
+  assert.deepEqual(idxList.map((a) => a.index), [5, 2, 0]);
+
+  // 5h 剩余升序时低余量在前，但无数据账号仍置底
+  const fiveHourList = [
+    { index: 1, fiveHourUsedPct: 20 }, // 剩 80%
+    { index: 2, fiveHourUsedPct: 70 }, // 剩 30%
+    { index: 3, fiveHourUsedPct: null }, // 无数据
+  ];
+  api.sortAccountsByMode(fiveHourList, 'five_hour', now, 'asc');
+  assert.deepEqual(fiveHourList.map((a) => a.index), [2, 1, 3], '5h 升序应低余量在前且无数据置底');
+  api.sortAccountsByMode(fiveHourList, 'five_hour', now, 'desc');
+  assert.deepEqual(fiveHourList.map((a) => a.index), [1, 2, 3], '5h 降序应高余量在前且无数据置底');
+
+  // 周额剩余升序/倒序同样保持无数据置底
+  const weeklyList = [
+    { index: 1, weeklyUsedPct: 10 }, // 剩 90%
+    { index: 2, weeklyUsedPct: 60 }, // 剩 40%
+    { index: 3, weeklyUsedPct: null }, // 无数据
+  ];
+  api.sortAccountsByMode(weeklyList, 'weekly', now, 'asc');
+  assert.deepEqual(weeklyList.map((a) => a.index), [2, 1, 3], '周额升序应低余量在前且无数据置底');
+  api.sortAccountsByMode(weeklyList, 'weekly', now, 'desc');
+  assert.deepEqual(weeklyList.map((a) => a.index), [1, 2, 3], '周额降序应高余量在前且无数据置底');
+});
