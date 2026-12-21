@@ -6282,6 +6282,27 @@ export function bootUserscript(): void {
     }
 
     if (allStuckHits.length === 0) {
+      // 当最新回复处于“界面中断待同步”挂起态时，同样启用 3 分钟快速恢复刷新以拉回后台真实进度
+      const activeSubagent = detectActiveSubagentIndicator();
+      if (activeSubagent && activeSubagent.interruptedPending) {
+        const interruptedFp = `interrupted_pending:${activeSubagent.reason || 'pending'}`;
+        const now = Date.now();
+        if (!pendingStuckCandidate || pendingStuckCandidate.fp !== interruptedFp) {
+          pendingStuckCandidate = { fp: interruptedFp, firstSeenAt: now };
+          return;
+        }
+        if (now - pendingStuckCandidate.firstSeenAt < CONFIG.stuckConfirmGraceMs) {
+          return;
+        }
+        armStuckRefresh({
+          fp: interruptedFp,
+          matchedPhrase: activeSubagent.reason || 'Task processing was interrupted and remains pending.',
+          elTag: 'spark-thinking-steps',
+          containerTag: 'model-response',
+          scopeButtonsSummary: 'interrupted_pending',
+        });
+        return;
+      }
       clearStuckWatch('确认提示已消失');
       return;
     }

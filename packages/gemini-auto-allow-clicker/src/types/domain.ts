@@ -34,6 +34,7 @@ export interface ActiveSubagentIndicator {
   source: 'native';
   count: number | null;
   reason: string;
+  interruptedPending?: boolean;
 }
 
 export interface SentinelParseResult {
