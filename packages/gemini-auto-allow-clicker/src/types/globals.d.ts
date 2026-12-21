@@ -13,6 +13,7 @@ interface GmXmlHttpRequestDetails {
   headers?: Record<string, string>;
   data?: string;
   timeout?: number;
+  nocache?: boolean;
   onload?: (response: GmXmlHttpRequestResponse) => void;
   onerror?: (error: unknown) => void;
   ontimeout?: () => void;
