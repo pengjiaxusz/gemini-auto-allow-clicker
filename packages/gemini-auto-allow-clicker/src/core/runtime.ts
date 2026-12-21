@@ -4357,7 +4357,8 @@ export function bootUserscript(): void {
       round += 1;
       let btnAttempt = 0;
 
-      if ((!sendOpts?.bypassAutopilotGuard && (!enabled || !autopilotEnabled)) || !isChatPage()) {
+      const pageAllowed = isChatPage() || (Boolean(sendOpts?.allowNewChatPage) && isNewChatPage());
+      if ((!sendOpts?.bypassAutopilotGuard && (!enabled || !autopilotEnabled)) || !pageAllowed) {
         finish(false, 'aborted');
         return;
       }
@@ -10157,7 +10158,7 @@ export function bootUserscript(): void {
     if (!envelope || typeof envelope !== 'object') return;
     if (envelope.targetTabId !== TAB_ID) return;
     if (!envelope.dispatchId || envelope.dispatchId === lastHandledBusDispatchId) return;
-    if (!isChatPage() || isGeminiGenerating() || refreshMode === 'quota_wait') return;
+    if ((!isChatPage() && !isNewChatPage()) || isGeminiGenerating() || refreshMode === 'quota_wait') return;
 
     lastHandledBusDispatchId = envelope.dispatchId;
     activeAgentBusTask = {
@@ -10183,7 +10184,7 @@ export function bootUserscript(): void {
           triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
         }
       },
-      { bypassAutopilotGuard: true },
+      { bypassAutopilotGuard: true, allowNewChatPage: true },
     );
   }
 
@@ -10315,16 +10316,24 @@ export function bootUserscript(): void {
       }
 
       // 单次 matching-refs 请求配合 ETag 监听全部 cmd-* 分支（304 零配额消耗）
-      const state = readAgentBusJsonValue(CONFIG.agentBusStateStorageKey, { etag: '', shas: {}, handledFailovers: {} });
+      const state = readAgentBusJsonValue(CONFIG.agentBusStateStorageKey, {
+        etag: '',
+        shas: {},
+        handledFailovers: {},
+        pollSchemaVersion: 0,
+      });
       const refUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/git/matching-refs/heads/cmd-`;
-      const headers = state.etag ? { 'If-None-Match': state.etag } : {};
+      // 升级到 v2 轮询状态前忽略旧版可能已污染的 ETag，确保积压未派发分支立即重试
+      const usableEtag = Number(state.pollSchemaVersion) >= 2 ? state.etag : '';
+      const headers = usableEtag ? { 'If-None-Match': usableEtag } : {};
       const res = await gmFetchGitHub('GET', refUrl, cfg.token, headers);
 
       if (res.status === 200) {
         const nextEtag = extractEtagFromHeadersCore(res.responseHeaders);
         const refs = JSON.parse(res.responseText || '[]');
         const nextShas = { ...(state.shas || {}) };
-        let stateDirty = nextEtag && nextEtag !== state.etag;
+        let hasPendingUndispatched = false;
+        let shasChanged = false;
 
         for (const item of Array.isArray(refs) ? refs : []) {
           const refName = String(item?.ref || '');
@@ -10336,28 +10345,44 @@ export function bootUserscript(): void {
           // 首次见到该分支时也拉取一次内容：仅当 action === 'task' 且尚未处理过时派单
           const contentUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/task.json?ref=${encodeURIComponent(branch)}`;
           const contentRes = await gmFetchGitHub('GET', contentUrl, cfg.token);
-          if (contentRes.status !== 200) continue;
+          if (contentRes.status !== 200) {
+            hasPendingUndispatched = true;
+            continue;
+          }
 
           const signal = parseGitHubContentsJsonCore(contentRes.responseText);
-          if (!signal || typeof signal !== 'object') continue;
+          if (!signal || typeof signal !== 'object') {
+            hasPendingUndispatched = true;
+            continue;
+          }
 
           if (signal.action === 'task') {
             const dispatched = dispatchSignalToBestTab(cfg, branch, sha, signal);
             if (dispatched) {
               nextShas[branch] = sha;
-              stateDirty = true;
+              shasChanged = true;
+            } else {
+              hasPendingUndispatched = true;
             }
           } else {
             nextShas[branch] = sha;
-            stateDirty = true;
+            shasChanged = true;
           }
         }
+
+        // 若存在尚未成功派发的分支，严禁写入新 ETag，避免后续轮询持续命中 304 导致漏单
+        const resolvedEtag = hasPendingUndispatched ? '' : nextEtag || usableEtag || '';
+        const stateDirty =
+          shasChanged ||
+          resolvedEtag !== (state.etag || '') ||
+          Number(state.pollSchemaVersion) !== 2;
 
         if (stateDirty) {
           writeAgentBusJsonValue(CONFIG.agentBusStateStorageKey, {
             ...state,
-            etag: nextEtag || state.etag || '',
+            etag: resolvedEtag,
             shas: nextShas,
+            pollSchemaVersion: 2,
           });
         }
       }

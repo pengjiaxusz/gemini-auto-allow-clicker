@@ -237,7 +237,9 @@ export function isTabAvailableForBusDispatch(
   if (!tab || !tab.tabId) return false;
   if (tab.closing || tab.retainedClosed || tab.sleeping) return false;
   const isChat = typeof tab.isChat === 'boolean' ? tab.isChat : tab.isChatPage;
-  if (isChat === false) return false;
+  const isNewChat = Boolean(tab.isNewChat);
+  // 空白新对话页（/app）在快照中 isChat 为 false、isNewChat 为 true，属于最优接单页面
+  if (isChat === false && !isNewChat) return false;
   const isGen = typeof tab.generating === 'boolean' ? tab.generating : tab.isGenerating;
   if (isGen) return false;
   if (tab.refreshMode === 'quota_wait' || tab.refreshMode === 'google_verify') return false;
