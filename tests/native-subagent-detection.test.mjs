@@ -211,3 +211,144 @@ test('scanAutopilotSentinel 区分原生指示器与显式哨兵来源并仅在�
   assert.match(source, /waitingSubagentSource = 'sentinel';/);
   assert.match(source, /autopilotStatus === 'waiting_subagent' && waitingSubagentSource === 'native'/);
 });
+
+test('原生子智能体运行指示器支持带总数后缀的简繁中文与英文文案', () => {
+  const { matchNativeSubagentRunningText } = loadDetector([]);
+
+  assert.deepEqual({ ...matchNativeSubagentRunningText('1 个子智能体正在运行（共 2 个）') }, {
+    text: '1 个子智能体正在运行（共 2 个）',
+    count: 1,
+  });
+  assert.deepEqual({ ...matchNativeSubagentRunningText('1 个子智能体正在运行（共2个）') }, {
+    text: '1 个子智能体正在运行（共2个）',
+    count: 1,
+  });
+  assert.deepEqual({ ...matchNativeSubagentRunningText('2 個子代理程式正在執行 (共 3 個)') }, {
+    text: '2 個子代理程式正在執行 (共 3 個)',
+    count: 2,
+  });
+  assert.deepEqual({ ...matchNativeSubagentRunningText('1 sub-agent running (2 total)') }, {
+    text: '1 sub-agent running (2 total)',
+    count: 1,
+  });
+  assert.deepEqual({ ...matchNativeSubagentRunningText('1 of 2 sub-agents running') }, {
+    text: '1 of 2 sub-agents running',
+    count: 1,
+  });
+  assert.deepEqual({ ...matchNativeSubagentRunningText('1/2 subagents running') }, {
+    text: '1/2 subagents running',
+    count: 1,
+  });
+});
+
+test('下方追加子任务回传空 user-query 与新 model-response 时仍能识别前段回复上的原生状态行', () => {
+  const realUserQuery = makeElement({ tag: 'USER-QUERY', text: '请并行启动两个子代理处理任务' });
+  const firstModelTurn = makeElement({ tag: 'MODEL-RESPONSE' });
+  const emptySubagentUserQuery = makeElement({ tag: 'USER-QUERY', text: '' });
+  const secondModelTurn = makeElement({
+    tag: 'MODEL-RESPONSE',
+    queryResults: {
+      'span, div, p, button, [role="status"], [aria-live]': [],
+    },
+  });
+  const nativeStatusRow = makeElement({
+    tag: 'DIV',
+    text: '1 个子智能体正在运行（共 2 个）',
+    closestMatches: { 'model-response': firstModelTurn },
+  });
+  const root = makeElement({
+    queryResults: {
+      'remy-subagents-status-row, .subagents-status-row': [nativeStatusRow],
+      'user-query, [data-message-author-role="user"], model-response, [data-test-id="model-response"], [data-message-author-role="model"]': [
+        realUserQuery,
+        firstModelTurn,
+        emptySubagentUserQuery,
+        secondModelTurn,
+      ],
+      'model-response': [firstModelTurn, secondModelTurn],
+    },
+  });
+
+  const { detectActiveSubagentIndicator } = loadDetector([root]);
+  assert.deepEqual({ ...detectActiveSubagentIndicator() }, {
+    type: 'waiting_subagent',
+    source: 'native',
+    count: 1,
+    reason: '1 个子智能体正在运行（共 2 个）',
+  });
+});
+
+test('同一非空用户轮次内存在空 user-query 分隔的多段回复时扫描全轮次，但忽略更早历史轮次', () => {
+  const prevUserQuery = makeElement({ tag: 'USER-QUERY', text: '上一轮问题' });
+  const prevModelTurn = makeElement({ tag: 'MODEL-RESPONSE' });
+  const staleStatusInPrevTurn = makeElement({
+    tag: 'SPAN',
+    text: '1 个子智能体正在运行',
+    closestMatches: { 'model-response': prevModelTurn },
+  });
+  prevModelTurn.querySelectorAll = (sel) =>
+    sel === 'span, div, p, button, [role="status"], [aria-live]' ? [staleStatusInPrevTurn] : [];
+
+  const curUserQuery = makeElement({ tag: 'USER-QUERY', text: '本轮新问题' });
+  const curModelTurn1 = makeElement({ tag: 'MODEL-RESPONSE' });
+  const curRunningIndicator = makeElement({
+    tag: 'SPAN',
+    text: '1 个子智能体正在运行（共 2 个）',
+    closestMatches: { 'model-response': curModelTurn1 },
+  });
+  curModelTurn1.querySelectorAll = (sel) =>
+    sel === 'span, div, p, button, [role="status"], [aria-live]' ? [curRunningIndicator] : [];
+
+  const emptyUserQuery = makeElement({ tag: 'USER-QUERY', text: '' });
+  const curModelTurn2 = makeElement({
+    tag: 'MODEL-RESPONSE',
+    queryResults: {
+      'span, div, p, button, [role="status"], [aria-live]': [],
+    },
+  });
+
+  const timelineSel =
+    'user-query, [data-message-author-role="user"], model-response, [data-test-id="model-response"], [data-message-author-role="model"]';
+
+  const rootWithCurrentRunning = makeElement({
+    queryResults: {
+      [timelineSel]: [prevUserQuery, prevModelTurn, curUserQuery, curModelTurn1, emptyUserQuery, curModelTurn2],
+      'model-response': [prevModelTurn, curModelTurn1, curModelTurn2],
+    },
+  });
+
+  const det1 = loadDetector([rootWithCurrentRunning]);
+  assert.deepEqual({ ...det1.detectActiveSubagentIndicator() }, {
+    type: 'waiting_subagent',
+    source: 'native',
+    count: 1,
+    reason: '1 个子智能体正在运行（共 2 个）',
+  });
+
+  // 若当前轮次已无运行中指示器，不应被更早历史轮次的残留普通节点误触发
+  curModelTurn1.querySelectorAll = () => [];
+  const det2 = loadDetector([rootWithCurrentRunning]);
+  assert.equal(det2.detectActiveSubagentIndicator(), null);
+});
+
+test('spark-thinking-steps 思考步骤容器内的子代理文案不误判为运行指示器', () => {
+  const inSparkThinking = makeElement({
+    tag: 'DIV',
+    text: '1 个子智能体正在运行（共 2 个）',
+    closestMatches: { 'spark-thinking-steps': {} },
+  });
+  const latestTurn = makeElement({
+    tag: 'MODEL-RESPONSE',
+    queryResults: {
+      'span, div, p, button, [role="status"], [aria-live]': [inSparkThinking],
+    },
+  });
+  const root = makeElement({
+    queryResults: {
+      'model-response': [latestTurn],
+    },
+  });
+
+  const { detectActiveSubagentIndicator } = loadDetector([root]);
+  assert.equal(detectActiveSubagentIndicator(), null);
+});
