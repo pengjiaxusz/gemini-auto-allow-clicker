@@ -865,7 +865,6 @@ export function bootUserscript(): void {
   let refreshMode = 'normal';
   let nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
   let refreshQueuedByGlobal = false;
-      refreshDeferredByVerify = false;
   let refreshDeferredByVerify = false;
   let reloadAttemptInFlight = false;
   let quotaHasExactTime = false;
