@@ -41,4 +41,33 @@ describe('Autopilot 哨兵解析（TypeScript 模块）', () => {
     expect(res?.fallback).toBe(true);
     expect(parseLastLineSentinel('本轮已完成第一阶段，下一轮继续验证构建产物。', false)).toBeNull();
   });
+
+  it('正确解析原生裸文本 WAITING_FOR_SUBAGENTS 及带原因和括号变体', () => {
+    expect(parseLastLineSentinel('正在等待后台代理\nWAITING_FOR_SUBAGENTS')).toEqual({
+      type: 'waiting_subagent',
+      rawLine: 'WAITING_FOR_SUBAGENTS',
+      reason: '',
+    });
+    expect(parseLastLineSentinel('等待中\nwaiting_for_subagents: run integration tests')).toEqual({
+      type: 'waiting_subagent',
+      rawLine: 'waiting_for_subagents: run integration tests',
+      reason: 'run integration tests',
+    });
+    expect(parseLastLineSentinel('等待中\nWAITING_FOR_SUBAGENTS - collecting logs')).toEqual({
+      type: 'waiting_subagent',
+      rawLine: 'WAITING_FOR_SUBAGENTS - collecting logs',
+      reason: 'collecting logs',
+    });
+    expect(parseLastLineSentinel('等待中\n[WAITING_FOR_SUBAGENTS: CI check]')).toEqual({
+      type: 'waiting_subagent',
+      rawLine: '[WAITING_FOR_SUBAGENTS: CI check]',
+      reason: 'CI check',
+    });
+    expect(parseLastLineSentinel('等待中\n【WAITING_FOR_SUBAGENTS：等待子代理回报】')).toEqual({
+      type: 'waiting_subagent',
+      rawLine: '【WAITING_FOR_SUBAGENTS：等待子代理回报】',
+      reason: '等待子代理回报',
+    });
+  });
 });
+
