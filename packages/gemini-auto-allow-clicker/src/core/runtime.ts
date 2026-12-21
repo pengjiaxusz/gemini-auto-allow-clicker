@@ -15,6 +15,7 @@ import {
 } from './subagent';
 import { parseLastLineSentinel as parseLastLineSentinelCore } from './sentinel';
 import { evaluateWeeklyPacingCore } from './pacing';
+import { computeWeeklyUrgencyBoost as computeWeeklyUrgencyBoostCore } from './smartSort';
 import {
   computeGoogleVerifyDeferMs as computeGoogleVerifyDeferMsCore,
   findBlockingGoogleVerifyTab as findBlockingGoogleVerifyTabCore,
@@ -896,8 +897,8 @@ export function bootUserscript(): void {
     {
       key: 'smart',
       label: '智能',
-      desc: '优先快刷新且有余量的 5h 窗口',
-      title: '防浪费智能排序：优先快刷新且有余量的 5h 窗口，≤5m 视作满额略优先，周额非极端低不降权',
+      desc: '优先临期防浪费与空闲高余量窗口',
+      title: '防浪费智能排序：兼顾 5h 快刷新、空闲并发与周额度临期防浪费提权，临近周重置且有盈余或必浪费红区自动抬升优先级',
     },
     {
       key: 'index',
@@ -2702,14 +2703,46 @@ export function bootUserscript(): void {
             )}m；${sessionSummary}`;
     }
 
-    // 周额度护栏：≥15% 零干涉；5%–15% 降 1 档；<5% 沉底到可用号最末（Tier 5）
+    // 周额度临期重置与防浪费提权：临近周重置且存在未用盈余/必浪费红区时抬升优先级
+    const weeklyBoost = computeWeeklyUrgencyBoostCore(acc, {
+      now,
+      runMin,
+      projectedRunMin,
+      healthyRunMin,
+      pacingConfig: {
+        weeklyCycleMs: CONFIG.weeklyCycleMs,
+        weeklyPaceSafeBandPct: CONFIG.weeklyPaceSafeBandPct,
+        weeklyPaceUnderThresholdPct: CONFIG.weeklyPaceUnderThresholdPct,
+        fiveHourCycleMs: CONFIG.fiveHourCycleMs,
+        fiveHourMaxWeeklySharePct: CONFIG.fiveHourMaxWeeklySharePct,
+      },
+    });
+    if (weeklyBoost.promoteToTier1 && baseTier > 1) {
+      baseTier = 1;
+      baseTag = weeklyBoost.tagSuffix || '周额必浪费抢救';
+    } else if (weeklyBoost.liftToTier2 && (baseTier === 3 || baseTier === 4)) {
+      if (baseTier === 4 && hasReset) {
+        const tier2LoadPenalty = activeRunningCount * (45 + 75 * resetHorizonFactor);
+        subScore = Math.max(0, 500 - resetMin - tier2LoadPenalty) + remPct * 0.01;
+      }
+      baseTier = 2;
+      baseTag = weeklyBoost.tagSuffix || baseTag;
+    }
+    if (weeklyBoost.scoreBonus > 0) {
+      subScore = Math.min(900, subScore + weeklyBoost.scoreBonus);
+    }
+    if (weeklyBoost.detailNote) {
+      detail += `；${weeklyBoost.detailNote}`;
+    }
+
+    // 周额度护栏：≥15% 零干涉；5%–15% 且非临期防浪费时降 1 档；<5% 沉底到可用号最末（Tier 5）
     let effectiveTier = baseTier;
     let tag = baseTag;
     if (hasWeek && weekRemPct < 5) {
       effectiveTier = 5;
       tag = '周额极低';
       detail += `；周余量仅 ${formatPct(weekRemPct)}（沉底）`;
-    } else if (hasWeek && weekRemPct < 15) {
+    } else if (hasWeek && weekRemPct < 15 && weeklyBoost.scoreBonus < 120) {
       effectiveTier = Math.min(5, baseTier + 1);
       tag = `${baseTag}·周额低`;
       detail += `；周余量 ${formatPct(weekRemPct)}（降 1 档）`;
@@ -2724,6 +2757,7 @@ export function bootUserscript(): void {
       detail,
       activeRunningCount,
       projectedRunMin,
+      weeklyUrgencyBonus: weeklyBoost.scoreBonus,
     };
   }
 
