@@ -112,7 +112,14 @@ export function extractReadableTextExcluding(
   if (excludedSelector && typeof el.matches === 'function' && el.matches(excludedSelector)) {
     return '';
   }
-  if (!excludedSelector || (typeof el.querySelector === 'function' && !el.querySelector(excludedSelector))) {
+  const hasExcludedDescendant =
+    Boolean(excludedSelector) &&
+    (typeof el.querySelector === 'function'
+      ? Boolean(el.querySelector(excludedSelector))
+      : typeof el.querySelectorAll === 'function'
+        ? el.querySelectorAll(excludedSelector).length > 0
+        : false);
+  if (!hasExcludedDescendant) {
     return extractReadableNodeText(el);
   }
 
@@ -128,7 +135,11 @@ export function extractReadableTextExcluding(
       if (text) parts.push(text);
       continue;
     }
-    if (nodeType === 1 || typeof (child as Element).querySelector === 'function') {
+    if (
+      nodeType === 1 ||
+      typeof (child as Element).matches === 'function' ||
+      typeof (child as Element).querySelectorAll === 'function'
+    ) {
       const childText = extractReadableTextExcluding(child as Element, excludedSelector);
       if (childText) parts.push(childText);
     }
