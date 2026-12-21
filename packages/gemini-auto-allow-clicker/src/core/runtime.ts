@@ -4345,7 +4345,7 @@ export function bootUserscript(): void {
     return false;
   }
 
-  function triggerSendWithRetry(inputEl, textToSend, writeMethod, prevUserTurnCount, onDone) {
+  function triggerSendWithRetry(inputEl, textToSend, writeMethod, prevUserTurnCount, onDone, sendOpts = {}) {
     let round = 0;
 
     const finish = (ok, detail) => {
@@ -4357,7 +4357,7 @@ export function bootUserscript(): void {
       round += 1;
       let btnAttempt = 0;
 
-      if (!enabled || !autopilotEnabled || !isChatPage()) {
+      if ((!sendOpts?.bypassAutopilotGuard && (!enabled || !autopilotEnabled)) || !isChatPage()) {
         finish(false, 'aborted');
         return;
       }
@@ -4453,7 +4453,7 @@ export function bootUserscript(): void {
     runRound();
   }
 
-  function sendAutopilotContinueMessage(textToSend, onDone) {
+  function sendAutopilotContinueMessage(textToSend, onDone, sendOpts = {}) {
     if (autopilotSendInFlight) {
       if (typeof onDone === 'function') onDone(false, 'in_flight');
       return { ok: false, reason: 'in_flight' };
@@ -4471,9 +4471,16 @@ export function bootUserscript(): void {
 
     try {
       const writeMethod = setComposerText(inputEl, textToSend);
-      triggerSendWithRetry(inputEl, textToSend, writeMethod, prevUserTurnCount, (ok, detail) => {
-        if (typeof onDone === 'function') onDone(ok, detail);
-      });
+      triggerSendWithRetry(
+        inputEl,
+        textToSend,
+        writeMethod,
+        prevUserTurnCount,
+        (ok, detail) => {
+          if (typeof onDone === 'function') onDone(ok, detail);
+        },
+        sendOpts,
+      );
       return { ok: true, reason: writeMethod };
     } catch (err) {
       autopilotSendInFlight = false;
@@ -10109,6 +10116,7 @@ export function bootUserscript(): void {
           headers,
           data: bodyObj !== null ? JSON.stringify(bodyObj) : undefined,
           timeout: 20000,
+          nocache: true,
           onload: (res) => resolve(res),
           onerror: (err) => resolve({ status: 0, responseText: '', responseHeaders: '', error: String(err) }),
           ontimeout: () => resolve({ status: 0, responseText: '', responseHeaders: '', error: 'timeout' }),
@@ -10162,14 +10170,21 @@ export function bootUserscript(): void {
     };
 
     log(`Agent Bus 接单成功：任务 ${envelope.taskId}（分配至当前账号 #${getAccountIndex()}）`);
-    sendAutopilotContinueMessage(envelope.promptText, (ok, detail) => {
-      if (ok) {
-        log(`Agent Bus 任务 ${envelope.taskId} 已自动发送并唤醒执行`);
-      } else {
-        log(`Agent Bus 任务 ${envelope.taskId} 自动发送失败（${detail}），触发故障转移`);
-        triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
-      }
-    });
+    // 唤醒空白新对话接单时自动开启自动允许与自动续跑，确保任务全程无人值守完成
+    if (!enabled) setEnabled(true);
+    if (!autopilotEnabled) setAutopilotEnabled(true);
+    sendAutopilotContinueMessage(
+      envelope.promptText,
+      (ok, detail) => {
+        if (ok) {
+          log(`Agent Bus 任务 ${envelope.taskId} 已自动发送并唤醒执行`);
+        } else {
+          log(`Agent Bus 任务 ${envelope.taskId} 自动发送失败（${detail}），触发故障转移`);
+          triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
+        }
+      },
+      { bypassAutopilotGuard: true },
+    );
   }
 
   function dispatchSignalToBestTab(cfg, branch, sha, signal, failedAccounts = [], failoverAttempt = 0) {
