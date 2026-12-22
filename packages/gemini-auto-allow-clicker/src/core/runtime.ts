@@ -2004,6 +2004,9 @@ export function bootUserscript(): void {
       pendingAllow: Boolean(pendingAllow),
       quotaResetLabel: String(quotaResetLabel || ''),
       hasWebLock: Boolean(tabAliveLockAcquired),
+      busTaskId: activeAgentBusTask ? String(activeAgentBusTask.taskId || '') : '',
+      busTaskTitle: activeAgentBusTask ? String(activeAgentBusTask.title || '') : '',
+      busTaskAt: activeAgentBusTask ? Number(activeAgentBusTask.receivedAt || 0) : 0,
     };
   }
 
@@ -2021,6 +2024,7 @@ export function bootUserscript(): void {
       snap.generating ? 1 : 0,
       snap.pendingAllow ? 1 : 0,
       snap.quotaResetLabel,
+      snap.busTaskId || '',
     ].join('|');
   }
 
@@ -8067,8 +8071,54 @@ export function bootUserscript(): void {
     }
   }
 
+  // 解析标签页关联的 Agent Bus 派单元数据（优先取心跳快照，其次取最近 10 分钟内的派单信封）
+  function getTabBusTaskMeta(tab, lastBusDispatch, nowMs) {
+    if (tab && typeof tab.busTaskId === 'string' && tab.busTaskId.trim()) {
+      return {
+        taskId: tab.busTaskId.trim(),
+        title: typeof tab.busTaskTitle === 'string' ? tab.busTaskTitle.trim() : '',
+      };
+    }
+    if (
+      lastBusDispatch &&
+      lastBusDispatch.targetTabId &&
+      tab &&
+      lastBusDispatch.targetTabId === tab.tabId &&
+      nowMs - (Number(lastBusDispatch.createdAt) || 0) < 600000
+    ) {
+      return {
+        taskId: String(lastBusDispatch.taskId || '').trim(),
+        title: String(lastBusDispatch.title || '').trim(),
+      };
+    }
+    return null;
+  }
+
+  // 构建纯文字微缩胶囊徽标（不含 emoji），标识当前标签页的自动派单状态
+  function createBusTaskBadge(busMeta, isDone) {
+    const label = isDone ? '派单完' : '已接单';
+    const titleText = `自动派单：${busMeta.taskId}${busMeta.title ? ` · ${busMeta.title}` : ''}`;
+    return h(
+      'span',
+      {
+        fontSize: '9.5px',
+        fontWeight: '600',
+        lineHeight: '1.35',
+        padding: '0 4px',
+        borderRadius: '4px',
+        color: isDone ? '#86efac' : '#38bdf8',
+        background: isDone ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.14)',
+        border: isDone ? '1px solid rgba(34, 197, 94, 0.32)' : '1px solid rgba(56, 189, 248, 0.35)',
+        flexShrink: '0',
+        whiteSpace: 'nowrap',
+      },
+      label,
+      { title: titleText }
+    );
+  }
+
   // 渲染「按状态」视图：顶部状态筛选胶囊 + 分块状态卡片
-  function renderStatusViewInto(containerEl, accounts, curIdx, nowForTabs) {
+  function renderStatusViewInto(containerEl, accounts, curIdx, nowForTabs, lastBusDispatch = null) {
     const grouped = groupTabsByStatusCategory(accounts, nowForTabs);
 
     // 顶部状态筛选胶囊栏（始终显示「全部」，并动态展示当前有对话或被选中的状态）
@@ -8366,26 +8416,31 @@ export function bootUserscript(): void {
             rightStatusLabel = t.status.lastKnownLabel;
           }
 
-          const rightNodes = rightStatusLabel
-            ? [
-                h(
-                  'span',
-                  {
-                    fontSize: '10px',
-                    color: isWarnStatus
-                      ? '#fcd34d'
-                      : t.isCurrentTab
-                      ? '#e4e4e7'
-                      : isSleeping
-                      ? '#a5b4fc'
-                      : '#71717a',
-                    flexShrink: '0',
-                    whiteSpace: 'nowrap',
-                  },
-                  rightStatusLabel
-                ),
-              ]
-            : [];
+          const busMeta = getTabBusTaskMeta(t, lastBusDispatch, nowForTabs);
+          const rightNodes = [];
+          if (busMeta && busMeta.taskId) {
+            rightNodes.push(createBusTaskBadge(busMeta, t.status.group === 'done'));
+          }
+          if (rightStatusLabel) {
+            rightNodes.push(
+              h(
+                'span',
+                {
+                  fontSize: '10px',
+                  color: isWarnStatus
+                    ? '#fcd34d'
+                    : t.isCurrentTab
+                    ? '#e4e4e7'
+                    : isSleeping
+                    ? '#a5b4fc'
+                    : '#71717a',
+                  flexShrink: '0',
+                  whiteSpace: 'nowrap',
+                },
+                rightStatusLabel
+              )
+            );
+          }
 
           if (isMutedTab && !t.isCurrentTab) {
             const dismissBtn = h(
@@ -8519,6 +8574,9 @@ export function bootUserscript(): void {
     const curIdx = getAccountIndex();
     const globalTabSummary = summarizeAllTabs(accounts);
 
+    const busCfg = loadAgentBusConfig();
+    const lastBusDispatch = readAgentBusJsonValue(CONFIG.agentBusDispatchStorageKey, null);
+
     if (accountsHeaderEl) {
       clearChildren(accountsHeaderEl);
       const alertCount = globalTabSummary.stuck + globalTabSummary.quota + globalTabSummary.limit;
@@ -8526,16 +8584,48 @@ export function bootUserscript(): void {
         alertCount > 0
           ? `${accounts.length} 账号 · ${globalTabSummary.total} 对话 · ${alertCount} 异常`
           : `${accounts.length} 账号 · ${globalTabSummary.total} 对话`;
-      accountsHeaderEl.appendChild(
-        h(
-          'span',
-          {
-            color: alertCount > 0 ? '#fcd34d' : '#71717a',
-            fontVariantNumeric: 'tabular-nums',
-          },
-          labelText
-        )
+      const headerWrap = h(
+        'span',
+        {
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          flexWrap: 'wrap',
+        },
+        [
+          h(
+            'span',
+            {
+              color: alertCount > 0 ? '#fcd34d' : '#71717a',
+              fontVariantNumeric: 'tabular-nums',
+            },
+            labelText
+          ),
+          busCfg.enabled
+            ? h(
+                'span',
+                {
+                  fontSize: '9.5px',
+                  fontWeight: '600',
+                  lineHeight: '1.35',
+                  padding: '0 5px',
+                  borderRadius: '4px',
+                  color: '#38bdf8',
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  border: '1px solid rgba(56, 189, 248, 0.28)',
+                  whiteSpace: 'nowrap',
+                },
+                '总线 ON',
+                {
+                  title: lastBusDispatch?.taskId
+                    ? `最近派单：${lastBusDispatch.taskId} -> 账号 #${lastBusDispatch.targetAccountIndex}`
+                    : '自动派单监听中',
+                }
+              )
+            : null,
+        ]
       );
+      accountsHeaderEl.appendChild(headerWrap);
     }
 
     // 计算渲染签名避免每秒无变化时重建 DOM（防止点击/滚动被打断）
@@ -8587,7 +8677,7 @@ export function bootUserscript(): void {
           (t) =>
             `${t.tabId}:${t.status.group}:${t.status.shortLabel}:${t.title || ''}:${
               t.autopilotCount || 0
-            }:${t.sleeping ? 1 : 0}:${t.retainedClosed ? 1 : 0}`
+            }:${t.sleeping ? 1 : 0}:${t.retainedClosed ? 1 : 0}:${t.busTaskId || ''}`
         )
         .join(',');
       return [
@@ -8604,7 +8694,8 @@ export function bootUserscript(): void {
       ].join('|');
     });
     const collapsedSig = Array.from(collapsedStatusCategories).sort().join(',');
-    const nextSig = `${panelViewMode}::${activeStatusFilter}::${collapsedSig}::${accountSortMode}::${pinnedSig}::` + sigParts.join(';;');
+    const busSig = `${busCfg.enabled ? 1 : 0}:${busCfg.masterAccountIndex ?? ''}:${lastBusDispatch?.dispatchId || ''}`;
+    const nextSig = `${panelViewMode}::${activeStatusFilter}::${collapsedSig}::${accountSortMode}::${busSig}::${pinnedSig}::` + sigParts.join(';;');
 
     if (!forceRender && nextSig === lastAccountRenderSignature) {
       return;
@@ -8614,7 +8705,7 @@ export function bootUserscript(): void {
     clearChildren(accountsListEl);
 
     if (panelViewMode === 'status') {
-      renderStatusViewInto(accountsListEl, accounts, curIdx, nowForTabs);
+      renderStatusViewInto(accountsListEl, accounts, curIdx, nowForTabs, lastBusDispatch);
       if (!uiLayoutState.collapsed && !isDraggingUI) {
         window.requestAnimationFrame(() => applyUIPosition(false));
       }
@@ -8862,16 +8953,44 @@ export function bootUserscript(): void {
         updateUsageUI(true);
       });
 
+      const isMasterAcc = busCfg.enabled && busCfg.masterAccountIndex === acc.index;
       const accNameEl = h(
         'span',
         {
-          fontSize: '11.5px',
-          fontWeight: '600',
-          color: isCurrent ? '#fafafa' : '#a1a1aa',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
           whiteSpace: 'nowrap',
           flexShrink: '0',
         },
-        `#${acc.index}${isCurrent ? '·当前' : ''}`
+        [
+          h(
+            'span',
+            {
+              fontSize: '11.5px',
+              fontWeight: '600',
+              color: isCurrent ? '#fafafa' : '#a1a1aa',
+            },
+            `#${acc.index}${isCurrent ? '·当前' : ''}`
+          ),
+          isMasterAcc
+            ? h(
+                'span',
+                {
+                  fontSize: '9.5px',
+                  fontWeight: '600',
+                  lineHeight: '1.3',
+                  padding: '0 4px',
+                  borderRadius: '4px',
+                  color: '#cbd5e1',
+                  background: 'rgba(148, 163, 184, 0.14)',
+                  border: '1px solid rgba(148, 163, 184, 0.25)',
+                },
+                '主控',
+                { title: '已设为排除接单的主控账号' }
+              )
+            : null,
+        ]
       );
 
       const reset5hText =
@@ -8988,20 +9107,25 @@ export function bootUserscript(): void {
             ? t.status.shortLabel
             : '';
 
-          const rightNodes = tabStatusLabel
-            ? [
-                h(
-                  'span',
-                  {
-                    fontSize: '10px',
-                    color: isWarnStatus ? '#fcd34d' : isSleeping ? '#a5b4fc' : '#71717a',
-                    flexShrink: '0',
-                    whiteSpace: 'nowrap',
-                  },
-                  tabStatusLabel
-                ),
-              ]
-            : [];
+          const busMeta = getTabBusTaskMeta(t, lastBusDispatch, nowForTabs);
+          const rightNodes = [];
+          if (busMeta && busMeta.taskId) {
+            rightNodes.push(createBusTaskBadge(busMeta, t.status.group === 'done'));
+          }
+          if (tabStatusLabel) {
+            rightNodes.push(
+              h(
+                'span',
+                {
+                  fontSize: '10px',
+                  color: isWarnStatus ? '#fcd34d' : isSleeping ? '#a5b4fc' : '#71717a',
+                  flexShrink: '0',
+                  whiteSpace: 'nowrap',
+                },
+                tabStatusLabel
+              )
+            );
+          }
 
           if (isMutedTab && !t.isCurrentTab) {
             const dismissBtn = h(
@@ -9145,6 +9269,23 @@ export function bootUserscript(): void {
             });
           }
           tabStrip.appendChild(tabLine);
+          if (busMeta && busMeta.taskId) {
+            const busLine = h(
+              'div',
+              {
+                fontSize: '9.5px',
+                lineHeight: '1.35',
+                color: t.status.group === 'done' ? '#86efac' : '#7dd3fc',
+                paddingLeft: '12px',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              },
+              `派单：${busMeta.taskId}${busMeta.title ? ` · ${busMeta.title}` : ''}`,
+              { title: `自动派单：${busMeta.taskId}${busMeta.title ? ` · ${busMeta.title}` : ''}` }
+            );
+            tabStrip.appendChild(busLine);
+          }
         });
 
         row.appendChild(tabStrip);
@@ -10182,12 +10323,16 @@ export function bootUserscript(): void {
     lastHandledBusDispatchId = envelope.dispatchId;
     activeAgentBusTask = {
       taskId: envelope.taskId,
+      title: String(envelope.title || envelope.signal?.title || ''),
       branch: envelope.branch,
       sha: envelope.sha,
       signal: envelope.signal || { action: 'task', task_id: envelope.taskId, title: envelope.title },
       failoverAttempt: envelope.failoverAttempt || 0,
       failedAccounts: envelope.failedAccounts || [],
+      receivedAt: Date.now(),
     };
+    upsertCurrentTabHeartbeat(false);
+    updateUsageUI(true);
 
     log(`Agent Bus 接单成功：任务 ${envelope.taskId}（分配至当前账号 #${getAccountIndex()}）`);
     // 唤醒空白新对话接单时自动开启自动允许与自动续跑，确保任务全程无人值守完成
@@ -10457,6 +10602,7 @@ export function bootUserscript(): void {
         saved.masterAccountIndex !== null ? `#${saved.masterAccountIndex}` : '无'
       }`,
     );
+    updateUsageUI(true);
     if (saved.enabled) {
       void runAgentBusLeaderTick();
     }
@@ -10470,6 +10616,7 @@ export function bootUserscript(): void {
     }
     const next = saveAgentBusConfig({ enabled: !cur.enabled });
     log(next.enabled ? '已开启 Agent Bus 自动接单与额度同步' : '已关闭 Agent Bus 自动接单');
+    updateUsageUI(true);
     if (next.enabled) {
       void runAgentBusLeaderTick();
     }
@@ -10528,27 +10675,9 @@ export function bootUserscript(): void {
   function registerShortcutsAndMenu() {
     if (IS_TOP && typeof GM_registerMenuCommand === 'function') {
       const handlers = {
-        newChat: () => openNewChatForAccount(),
-        toggleCollapse: () => setCollapsed(!uiLayoutState.collapsed),
-        toggleAutoAllow: () => setEnabled(!enabled),
-        toggleAutopilot: () => setAutopilotEnabled(!autopilotEnabled),
-        toggleAutoPreset: () => setAutoPresetEnabled(!autoPresetEnabled),
-        resetAutopilot: () => resetAutopilotState('菜单手动重置'),
-        refreshUsage: () => refreshUsage(true, true),
-        clearOtherAccounts: () => clearOtherAccountsFromRegistry(),
-        openUsage: () => window.open(getUsageUrl(), '_blank', 'noopener,noreferrer'),
         configAgentBus: () => promptConfigureAgentBus(),
         toggleAgentBus: () => toggleAgentBusEnabled(),
-        diagAgentBus: () => showAgentBusDiagnostics(),
-        syncAgentBusQuota: () => {
-          void syncQuotaSnapshotToAgentBus(true).then((ok) => {
-            window.alert(
-              ok
-                ? '已成功同步实时账号额度到 agent-bus（quota-status 分支）'
-                : '同步失败：请检查是否已配置 Agent Bus Token 及仓库写权限（详见控制台日志）',
-            );
-          });
-        },
+        clearOtherAccounts: () => clearOtherAccountsFromRegistry(),
         resetUiPos: () => {
           try {
             localStorage.removeItem(CONFIG.uiPosStorageKey);
@@ -10574,19 +10703,9 @@ export function bootUserscript(): void {
             globalThis.__GEMINI_AUTO_ALLOW_MENU_HANDLERS__?.[key]?.();
           });
         };
-        bindMenu('新建当前账号对话 (+)', 'newChat');
-        bindMenu('展开 / 折叠悬浮面板', 'toggleCollapse');
-        bindMenu('切换当前 Tab Auto Allow 开关', 'toggleAutoAllow');
-        bindMenu('切换当前 Tab Autopilot 自动续跑', 'toggleAutopilot');
-        bindMenu('切换新对话自动 Neon/任务模式', 'toggleAutoPreset');
-        bindMenu('重置当前 Tab Autopilot 续跑计数/熔断', 'resetAutopilot');
-        bindMenu('手动刷新所有已打开账号额度', 'refreshUsage');
-        bindMenu('清空列表中的其他账号记录', 'clearOtherAccounts');
-        bindMenu('打开当前账号用量页面 (Usage)', 'openUsage');
-        bindMenu('配置 Agent Bus（仓库 / PAT / 排除主账号）', 'configAgentBus');
+        bindMenu('配置 Agent Bus（仓库 / 令牌 / 主账号）', 'configAgentBus');
         bindMenu('开启 / 关闭 Agent Bus 自动接单', 'toggleAgentBus');
-        bindMenu('立即同步 10 账号额度到 agent-bus', 'syncAgentBusQuota');
-        bindMenu('查看 Agent Bus 状态与诊断', 'diagAgentBus');
+        bindMenu('清空列表中的其他账号记录', 'clearOtherAccounts');
         bindMenu('重置悬浮栏位置', 'resetUiPos');
       }
     }
@@ -10688,6 +10807,9 @@ export function bootUserscript(): void {
     lastStuckDebugKey = '';
     pendingStuckCandidate = null;
     nextRefreshAt = Date.now() + CONFIG.normalRefreshIntervalMs;
+    if (isNewChatPage(nextPath)) {
+      activeAgentBusTask = null;
+    }
     lastObservedPathname = String(nextPath || '');
     persistTabState();
     upsertCurrentTabHeartbeat(false);
