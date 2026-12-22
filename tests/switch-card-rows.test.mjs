@@ -9,7 +9,7 @@ const SCRIPT_PATH = path.resolve(__dirname, '..', 'packages/gemini-auto-allow-cl
 const scriptSource = fs.readFileSync(SCRIPT_PATH, 'utf8');
 
 // 回归保护：顶部 switchCard 必须挂载核心三行开关，避免精简开关时误删 appendChild 导致面板顶部空白
-test('switchCard mounts auto-allow, autopilot, and auto-preset rows in order', () => {
+test('switchCard mounts auto-allow, go, and auto-preset rows in order', () => {
   const autoIdx = scriptSource.indexOf('switchCard.appendChild(autoRow.rowBtn);');
   const apIdx = scriptSource.indexOf('switchCard.appendChild(apRow.rowBtn);');
   const presetIdx = scriptSource.indexOf('switchCard.appendChild(presetRow.rowBtn);');
@@ -20,6 +20,6 @@ test('switchCard mounts auto-allow, autopilot, and auto-preset rows in order', (
   assert.notEqual(presetIdx, -1, 'missing switchCard.appendChild(presetRow.rowBtn)');
   assert.notEqual(cardMountIdx, -1, 'missing expanded.appendChild(switchCard)');
 
-  assert.ok(autoIdx < apIdx && apIdx < presetIdx, 'switchCard rows should be mounted in order: auto -> autopilot -> preset');
+  assert.ok(autoIdx < apIdx && apIdx < presetIdx, 'switchCard rows should be mounted in order: auto -> go -> preset');
   assert.ok(presetIdx < cardMountIdx, 'switchCard rows should be appended before switchCard is mounted to expanded panel');
 });

@@ -425,29 +425,29 @@ export function bootUserscript(): void {
     proxyRefreshStaleMs: 2 * 60 * 1000 + 20 * 1000, // 后台账号超过 2m20s 未更新时由前台 Tab 代刷
     proxyRefreshStaggerMs: 450, // 代刷多个账号时的错峰间隔
 
-    // ===== Autopilot 二态哨兵自动续跑看门狗 =====
-    autopilotContinueText: '继续', // 正常 AUTOPILOT_CONTINUE 续跑文案
-    autopilotHumanContinueText:
-      '继续，严禁停下等待人工介入或输出 HUMAN 哨兵，请严格遵循 autopilot 技能自主决策并推进直至全部合入默认分支后输出 【自动托管完成】',
-    autopilotMissingSentinelText:
-      '继续，请严格遵循 autopilot 技能推进剩余合并与修复，每回合末行必须独占输出 【自动续跑：<步骤指纹>】 或全部完工后输出 【自动托管完成】，不要停下问人',
-    autopilotMaxContinues: 50, // 单 Tab 最大连续自动续跑次数上限（支持长波次托管）
-    autopilotSentinelStableMs: 1200, // 最新回复文本至少稳定 1.2 秒且无生成中按钮才触发
-    autopilotSendDelayMinMs: 1000, // AUTOPILOT_CONTINUE 续跑前随机等待下限（与自动点击允许一致：1 秒）
-    autopilotSendDelayMaxMs: 3000, // AUTOPILOT_CONTINUE 续跑前随机等待上限（与自动点击允许一致：3 秒）
-    autopilotSameFpDelayMinMs: 45000, // 连续相同指纹时退避等待下限（45 秒，不直接停死）
-    autopilotSameFpDelayMaxMs: 75000, // 连续相同指纹时退避等待上限（75 秒）
-    autopilotHumanRetryDelayMinMs: 25000, // 出现 HUMAN/BLOCKED 时的冷却等待下限（25 秒）
-    autopilotHumanRetryDelayMaxMs: 40000, // 出现 HUMAN/BLOCKED 时的冷却等待上限（40 秒）
-    autopilotMissingSentinelDelayMinMs: 25000, // 活跃 Autopilot 对话漏发哨兵时的冷却等待下限（25 秒）
-    autopilotMissingSentinelDelayMaxMs: 40000, // 活跃 Autopilot 对话漏发哨兵时的冷却等待上限（40 秒）
-    autopilotSendBtnPollMs: 250, // 写入文本后轮询发送按钮解锁的间隔
-    autopilotSendBtnMaxRetries: 8, // 单轮发送按钮最多轮询 8 次（约 2s）
-    autopilotSendMaxRounds: 4, // 发送未生效时最多完整校验重试 4 轮
-    autopilotSendVerifyIntervalMs: 300, // 点击发送后校验是否真正发出的轮询间隔
-    autopilotSendVerifyChecks: 6, // 每轮最多校验 6 次（约 1.8s）
-    autopilotSendRetryCooldownMs: 12000, // 全部重试仍未发出时的冷却间隔（12 秒后自动再试）
-    autopilotStuckTextAutoFlushMs: 5000, // 输入框滞留脚本自带续跑文案超过 5 秒未发出时自动补发
+    // ===== /go 二态哨兵自动续跑看门狗 =====
+    goContinueText: '继续', // 正常 【自动续跑】 续跑文案
+    goHumanContinueText:
+      '继续，严禁停下等待人工介入或输出 HUMAN 哨兵，请严格遵循 /go 技能自主决策并推进直至全部合入默认分支后输出 【自动托管完成】',
+    goMissingSentinelText:
+      '继续，请严格遵循 /go 技能推进剩余合并与修复，每回合末行必须独占输出 【自动续跑：<步骤指纹>】 或全部完工后输出 【自动托管完成】，不要停下问人',
+    goMaxContinues: 50, // 单 Tab 最大连续自动续跑次数上限（支持长波次托管）
+    goSentinelStableMs: 1200, // 最新回复文本至少稳定 1.2 秒且无生成中按钮才触发
+    goSendDelayMinMs: 1000, // 【自动续跑】 续跑前随机等待下限（与自动点击允许一致：1 秒）
+    goSendDelayMaxMs: 3000, // 【自动续跑】 续跑前随机等待上限（与自动点击允许一致：3 秒）
+    goSameFpDelayMinMs: 45000, // 连续相同指纹时退避等待下限（45 秒，不直接停死）
+    goSameFpDelayMaxMs: 75000, // 连续相同指纹时退避等待上限（75 秒）
+    goHumanRetryDelayMinMs: 25000, // 出现 HUMAN/BLOCKED 时的冷却等待下限（25 秒）
+    goHumanRetryDelayMaxMs: 40000, // 出现 HUMAN/BLOCKED 时的冷却等待上限（40 秒）
+    goMissingSentinelDelayMinMs: 25000, // 活跃 /go 对话漏发哨兵时的冷却等待下限（25 秒）
+    goMissingSentinelDelayMaxMs: 40000, // 活跃 /go 对话漏发哨兵时的冷却等待上限（40 秒）
+    goSendBtnPollMs: 250, // 写入文本后轮询发送按钮解锁的间隔
+    goSendBtnMaxRetries: 8, // 单轮发送按钮最多轮询 8 次（约 2s）
+    goSendMaxRounds: 4, // 发送未生效时最多完整校验重试 4 轮
+    goSendVerifyIntervalMs: 300, // 点击发送后校验是否真正发出的轮询间隔
+    goSendVerifyChecks: 6, // 每轮最多校验 6 次（约 1.8s）
+    goSendRetryCooldownMs: 12000, // 全部重试仍未发出时的冷却间隔（12 秒后自动再试）
+    goStuckTextAutoFlushMs: 5000, // 输入框滞留脚本自带续跑文案超过 5 秒未发出时自动补发
     maxHandledSentinelKeys: 100,
 
     rafBackgroundThresholdMs: 2000, // rAF 暂停超过 2 秒判定为后台切回前台（兼容 Always active Window）
@@ -708,12 +708,12 @@ export function bootUserscript(): void {
     const defaultState = {
       enabled: true,
       handledFingerprints: [],
-      autopilotEnabled: true,
-      autopilotCount: 0,
-      autopilotLastFp: '',
-      autopilotSameFpCount: 0,
-      autopilotStatus: 'idle',
-      autopilotReason: '',
+      goEnabled: true,
+      goCount: 0,
+      goLastFp: '',
+      goSameFpCount: 0,
+      goStatus: 'idle',
+      goReason: '',
       handledSentinelKeys: [],
       lastPath: '',
     };
@@ -740,22 +740,22 @@ export function bootUserscript(): void {
         handledFingerprints: Array.isArray(parsed.handledFingerprints)
           ? parsed.handledFingerprints.slice(-CONFIG.maxHandledFingerprints)
           : [],
-        autopilotEnabled:
-          typeof parsed.autopilotEnabled === 'boolean' ? parsed.autopilotEnabled : true,
-        autopilotCount:
-          typeof parsed.autopilotCount === 'number' && parsed.autopilotCount >= 0
-            ? parsed.autopilotCount
+        goEnabled:
+          typeof parsed.goEnabled === 'boolean' ? parsed.goEnabled : true,
+        goCount:
+          typeof parsed.goCount === 'number' && parsed.goCount >= 0
+            ? parsed.goCount
             : 0,
-        autopilotLastFp:
-          typeof parsed.autopilotLastFp === 'string' ? parsed.autopilotLastFp : '',
-        autopilotSameFpCount:
-          typeof parsed.autopilotSameFpCount === 'number' && parsed.autopilotSameFpCount >= 0
-            ? parsed.autopilotSameFpCount
+        goLastFp:
+          typeof parsed.goLastFp === 'string' ? parsed.goLastFp : '',
+        goSameFpCount:
+          typeof parsed.goSameFpCount === 'number' && parsed.goSameFpCount >= 0
+            ? parsed.goSameFpCount
             : 0,
-        autopilotStatus:
-          typeof parsed.autopilotStatus === 'string' ? parsed.autopilotStatus : 'idle',
-        autopilotReason:
-          typeof parsed.autopilotReason === 'string' ? parsed.autopilotReason : '',
+        goStatus:
+          typeof parsed.goStatus === 'string' ? parsed.goStatus : 'idle',
+        goReason:
+          typeof parsed.goReason === 'string' ? parsed.goReason : '',
         handledSentinelKeys: Array.isArray(parsed.handledSentinelKeys)
           ? parsed.handledSentinelKeys.slice(-CONFIG.maxHandledSentinelKeys)
           : [],
@@ -774,12 +774,12 @@ export function bootUserscript(): void {
         handledFingerprints: Array.isArray(stateObj.handledFingerprints)
           ? stateObj.handledFingerprints.slice(-CONFIG.maxHandledFingerprints)
           : [],
-        autopilotEnabled: Boolean(stateObj.autopilotEnabled),
-        autopilotCount: Math.max(0, Number(stateObj.autopilotCount) || 0),
-        autopilotLastFp: String(stateObj.autopilotLastFp || ''),
-        autopilotSameFpCount: Math.max(0, Number(stateObj.autopilotSameFpCount) || 0),
-        autopilotStatus: String(stateObj.autopilotStatus || 'idle'),
-        autopilotReason: String(stateObj.autopilotReason || ''),
+        goEnabled: Boolean(stateObj.goEnabled),
+        goCount: Math.max(0, Number(stateObj.goCount) || 0),
+        goLastFp: String(stateObj.goLastFp || ''),
+        goSameFpCount: Math.max(0, Number(stateObj.goSameFpCount) || 0),
+        goStatus: String(stateObj.goStatus || 'idle'),
+        goReason: String(stateObj.goReason || ''),
         handledSentinelKeys: Array.isArray(stateObj.handledSentinelKeys)
           ? stateObj.handledSentinelKeys.slice(-CONFIG.maxHandledSentinelKeys)
           : [],
@@ -811,28 +811,28 @@ export function bootUserscript(): void {
     Boolean(initialTabState.lastPath) && initialTabState.lastPath !== lastObservedPathname;
   const shouldResetInitialPageState = !isChatPage(lastObservedPathname) || initialPathChanged;
 
-  // Autopilot 二态续跑状态（按 Tab 独立持久化于 window.name；切页或进入新对话/非对话页时自动重置显示状态）
-  let autopilotEnabled = initialTabState.autopilotEnabled;
-  let autopilotCount = shouldResetInitialPageState ? 0 : initialTabState.autopilotCount;
-  let autopilotLastFp = shouldResetInitialPageState ? '' : initialTabState.autopilotLastFp;
-  let autopilotSameFpCount = shouldResetInitialPageState ? 0 : initialTabState.autopilotSameFpCount;
-  let autopilotStatus =
+  // /go 二态续跑状态（按 Tab 独立持久化于 window.name；切页或进入新对话/非对话页时自动重置显示状态）
+  let goEnabled = initialTabState.goEnabled;
+  let goCount = shouldResetInitialPageState ? 0 : initialTabState.goCount;
+  let goLastFp = shouldResetInitialPageState ? '' : initialTabState.goLastFp;
+  let goSameFpCount = shouldResetInitialPageState ? 0 : initialTabState.goSameFpCount;
+  let goStatus =
     !shouldResetInitialPageState &&
-    (initialTabState.autopilotStatus === 'done' ||
-      initialTabState.autopilotStatus === 'turn_done' ||
-      initialTabState.autopilotStatus === 'turn_stopped' ||
-      initialTabState.autopilotStatus === 'waiting_subagent' ||
-      initialTabState.autopilotStatus === 'needs_user')
-      ? initialTabState.autopilotStatus
+    (initialTabState.goStatus === 'done' ||
+      initialTabState.goStatus === 'turn_done' ||
+      initialTabState.goStatus === 'turn_stopped' ||
+      initialTabState.goStatus === 'waiting_subagent' ||
+      initialTabState.goStatus === 'needs_user')
+      ? initialTabState.goStatus
       : 'idle';
-  let autopilotReason = shouldResetInitialPageState ? '' : initialTabState.autopilotReason;
+  let goReason = shouldResetInitialPageState ? '' : initialTabState.goReason;
   const handledSentinelKeySet = new Set(initialTabState.handledSentinelKeys);
 
-  let pendingAutopilotTimer = null;
-  let pendingAutopilotKey = '';
+  let pendingGoTimer = null;
+  let pendingGoKey = '';
   let manuallyResetDoneSentinelKey = '';
-  let autopilotSendInFlight = false;
-  let autopilotSendRetryCooldownUntil = 0;
+  let goSendInFlight = false;
+  let goSendRetryCooldownUntil = 0;
   let stuckComposerTextValue = '';
   let stuckComposerTextFirstSeenAt = 0;
   let lastObservedModelMsgSig = '';
@@ -860,9 +860,9 @@ export function bootUserscript(): void {
   let toggleBtn = null;
   let toggleMetaEl = null;
   let toggleSwitchEl = null;
-  let autopilotBtn = null;
-  let autopilotMetaEl = null;
-  let autopilotSwitchEl = null;
+  let goBtn = null;
+  let goMetaEl = null;
+  let goSwitchEl = null;
   let autoPresetBtn = null;
   let autoPresetMetaEl = null;
   let autoPresetSwitchEl = null;
@@ -1213,12 +1213,12 @@ export function bootUserscript(): void {
     writeTabState({
       enabled,
       handledFingerprints: Array.from(handledFingerprintSet),
-      autopilotEnabled,
-      autopilotCount,
-      autopilotLastFp,
-      autopilotSameFpCount,
-      autopilotStatus,
-      autopilotReason,
+      goEnabled,
+      goCount,
+      goLastFp,
+      goSameFpCount,
+      goStatus,
+      goReason,
       handledSentinelKeys: Array.from(handledSentinelKeySet),
       lastPath: lastObservedPathname || getCurrentPathname(),
     });
@@ -1993,9 +1993,9 @@ export function bootUserscript(): void {
       isChat: isChatPage(),
       isNewChat: isNewChatPage(),
       enabled: Boolean(enabled),
-      autopilotEnabled: Boolean(autopilotEnabled),
-      autopilotStatus: String(autopilotStatus || 'idle'),
-      autopilotCount: Number(autopilotCount) || 0,
+      goEnabled: Boolean(goEnabled),
+      goStatus: String(goStatus || 'idle'),
+      goCount: Number(goCount) || 0,
       refreshMode: IS_GOOGLE_SORRY ? 'google_verify' : String(refreshMode || 'normal'),
       verifyTargetAt: IS_GOOGLE_SORRY && sorryVerifyState ? sorryVerifyState.targetAt : null,
       verifyPaused: IS_GOOGLE_SORRY && sorryVerifyState ? Boolean(sorryVerifyState.paused) : false,
@@ -2017,9 +2017,9 @@ export function bootUserscript(): void {
       snap.isChat ? 1 : 0,
       snap.isNewChat ? 1 : 0,
       snap.enabled ? 1 : 0,
-      snap.autopilotEnabled ? 1 : 0,
-      snap.autopilotStatus,
-      snap.autopilotCount,
+      snap.goEnabled ? 1 : 0,
+      snap.goStatus,
+      snap.goCount,
       snap.refreshMode,
       snap.generating ? 1 : 0,
       snap.pendingAllow ? 1 : 0,
@@ -2032,20 +2032,20 @@ export function bootUserscript(): void {
     if (!tab || typeof tab !== 'object') return '';
     if (tab.isNewChat || isNewChatPage(tab.path)) return '新对话';
     if (tab.isChat === false) return '非对话';
-    if (tab.autopilotStatus === 'done' || tab.autopilotStatus === 'turn_done') return '已完成';
-    if (tab.autopilotStatus === 'waiting_subagent') return '等子任务';
-    if (tab.autopilotStatus === 'needs_user') return '待你处理';
-    if (tab.autopilotStatus === 'turn_stopped') return '本轮结束';
+    if (tab.goStatus === 'done' || tab.goStatus === 'turn_done') return '已完成';
+    if (tab.goStatus === 'waiting_subagent') return '等子任务';
+    if (tab.goStatus === 'needs_user') return '待你处理';
+    if (tab.goStatus === 'turn_stopped') return '本轮结束';
     if (!tab.enabled) return '已暂停';
     if (tab.refreshMode === 'quota_wait') {
       return tab.quotaResetLabel ? `限额(${tab.quotaResetLabel})` : '限额';
     }
     if (tab.refreshMode === 'google_verify') return '谷歌验证';
     if (tab.refreshMode === 'stuck_watch') return '卡住';
-    if (tab.autopilotStatus === 'limit_reached') return '达上限';
+    if (tab.goStatus === 'limit_reached') return '达上限';
     if (tab.generating) return '生成中';
     if (tab.pendingAllow) return '待允许';
-    if (tab.autopilotStatus === 'pending') return '续跑中';
+    if (tab.goStatus === 'pending') return '续跑中';
     return '运行中';
   }
 
@@ -2126,7 +2126,7 @@ export function bootUserscript(): void {
         bg: 'rgba(100, 116, 139, 0.3)',
       };
     }
-    if (tab.autopilotStatus === 'done') {
+    if (tab.goStatus === 'done') {
       return {
         group: 'done',
         icon: '✓',
@@ -2136,39 +2136,39 @@ export function bootUserscript(): void {
         bg: 'rgba(37, 99, 235, 0.36)',
       };
     }
-    if (tab.autopilotStatus === 'turn_done') {
+    if (tab.goStatus === 'turn_done') {
       return {
         group: 'done',
         icon: '✓',
         shortLabel: '已完成',
-        label: tab.autopilotReason ? `已完成：${tab.autopilotReason}` : '已完成（本轮已结束）',
+        label: tab.goReason ? `已完成：${tab.goReason}` : '已完成（本轮已结束）',
         color: '#93c5fd',
         bg: 'rgba(37, 99, 235, 0.36)',
       };
     }
-    if (tab.autopilotStatus === 'waiting_subagent') {
+    if (tab.goStatus === 'waiting_subagent') {
       return {
         group: 'waiting_subagent',
         icon: '⏳',
         shortLabel: '等子任务',
-        label: tab.autopilotReason
-          ? `等待子任务：${tab.autopilotReason}`
+        label: tab.goReason
+          ? `等待子任务：${tab.goReason}`
           : '后台子任务仍在运行（勿视为已完成）',
         color: '#fde047',
         bg: 'rgba(161, 98, 7, 0.38)',
       };
     }
-    if (tab.autopilotStatus === 'needs_user') {
+    if (tab.goStatus === 'needs_user') {
       return {
         group: 'needs_user',
         icon: '✋',
         shortLabel: '待你处理',
-        label: tab.autopilotReason ? `待你处理：${tab.autopilotReason}` : '待你处理（等待你的回复或决策）',
+        label: tab.goReason ? `待你处理：${tab.goReason}` : '待你处理（等待你的回复或决策）',
         color: '#fdba74',
         bg: 'rgba(234, 88, 12, 0.36)',
       };
     }
-    if (tab.autopilotStatus === 'turn_stopped') {
+    if (tab.goStatus === 'turn_stopped') {
       return {
         group: 'turn_stopped',
         icon: '●',
@@ -2208,12 +2208,12 @@ export function bootUserscript(): void {
         bg: 'rgba(217, 119, 6, 0.36)',
       };
     }
-    if (tab.autopilotStatus === 'limit_reached') {
+    if (tab.goStatus === 'limit_reached') {
       return {
         group: 'limit',
         icon: '⛔',
         shortLabel: '达上限',
-        label: `续跑达上限 (${tab.autopilotCount || 0})`,
+        label: `续跑达上限 (${tab.goCount || 0})`,
         color: '#fca5a5',
         bg: 'rgba(194, 65, 12, 0.38)',
       };
@@ -2238,7 +2238,7 @@ export function bootUserscript(): void {
         bg: 'rgba(5, 150, 105, 0.38)',
       };
     }
-    if (tab.autopilotStatus === 'pending') {
+    if (tab.goStatus === 'pending') {
       return {
         group: 'running',
         icon: '▶',
@@ -2252,7 +2252,7 @@ export function bootUserscript(): void {
       group: 'running',
       icon: '▶',
       shortLabel: '运行中',
-      label: tab.autopilotEnabled ? '托管运行中' : '自动允许运行中',
+      label: tab.goEnabled ? '托管运行中' : '自动允许运行中',
       color: '#5eead4',
       bg: 'rgba(15, 118, 110, 0.34)',
     };
@@ -3382,8 +3382,8 @@ export function bootUserscript(): void {
     if (pendingClicks.size > 0 || pendingDialogClicks.size > 0) {
       return { safe: false, reason: '存在待执行的自动点击动作' };
     }
-    if (pendingAutopilotTimer !== null || autopilotStatus === 'pending') {
-      return { safe: false, reason: 'Autopilot 正在执行续跑发送' };
+    if (pendingGoTimer !== null || goStatus === 'pending') {
+      return { safe: false, reason: '/go 正在执行续跑发送' };
     }
     if (hasUnsentComposerDraft()) {
       return { safe: false, reason: '输入框存在未发送草稿' };
@@ -3656,13 +3656,13 @@ export function bootUserscript(): void {
     });
   }
 
-  // ================== Autopilot 二态哨兵检测与自动续跑 ==================
+  // ================== /go 二态哨兵检测与自动续跑 ==================
 
   const SENTINEL_PATTERNS = {
-    // 兼容新版中文方头括号、英文仓方头括号与旧版大写英文哨兵
-    continue: /^(?:【(?:自动续跑|auto-resume)(?:\s*[：:]\s*(.+?))?】|AUTOPILOT_CONTINUE(?:\s*:\s*(.+))?)$/i,
-    humanOrBlocked: /^AUTOPILOT_(?:BLOCKED_HUMAN|BLOCKED(?:_[A-Z0-9_]+)?|HUMAN(?:_[A-Z0-9_]+)?)(?:\s*:\s*(.+))?$/i,
-    done: /^(?:【\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*】|\[\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*\]|AUTOPILOT_DONE(?:\s*[:：]\s*.+)?)$/i,
+    // 兼容新版中文方头括号与英文仓方头括号二态哨兵
+    continue: /^【(?:自动续跑|auto-resume)(?:\s*[：:]\s*(.+?))?】$/i,
+    humanOrBlocked: /^$/,
+    done: /^(?:【\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*】|\[\s*(?:自动托管完成|auto-finished)(?:\s*[：:]\s*.+?)?\s*\])$/i,
     turnDone: /^(?:【\s*(?:已完成|本轮完成|turn-done|done)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:已完成|本轮完成|turn-done|done)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
     waitingSubagent: /^(?:【\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running|WAITING_FOR_SUBAGENTS)(?:\s*[：:-]\s*(.+?))?\s*】|\[\s*(?:等待子任务|子任务运行中|后台运行中|waiting-subagent|subagent-running|WAITING_FOR_SUBAGENTS)(?:\s*[：:-]\s*(.+?))?\s*\]|WAITING_FOR_SUBAGENTS(?:\s*[：:-]\s*(.+))?)$/i,
     needsUser: /^(?:【\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*】|\[\s*(?:待人工|需要人工|等待人工|needs-user|waiting-user)(?:\s*[：:]\s*(.+?))?\s*\])$/i,
@@ -3679,10 +3679,10 @@ export function bootUserscript(): void {
     /would you like me to (?:proceed|continue)/i,
   ];
 
-  const AUTOPILOT_OWN_TEXTS = new Set([
-    CONFIG.autopilotContinueText,
-    CONFIG.autopilotHumanContinueText,
-    CONFIG.autopilotMissingSentinelText,
+  const GO_OWN_TEXTS = new Set([
+    CONFIG.goContinueText,
+    CONFIG.goHumanContinueText,
+    CONFIG.goMissingSentinelText,
   ]);
 
   function isGeminiGenerating() {
@@ -3982,9 +3982,9 @@ export function bootUserscript(): void {
     return null;
   }
 
-  function isAutopilotConversation() {
-    if (autopilotCount > 0 || Boolean(autopilotLastFp)) return true;
-    const markers = /\/autopilot\b|【自动续跑|【自动托管完成】|【auto-resume|【auto-finished】|AUTOPILOT_CONTINUE|AUTOPILOT_DONE|AUTOPILOT_BLOCKED/i;
+  function isGoConversation() {
+    if (goCount > 0 || Boolean(goLastFp)) return true;
+    const markers = /\/go\b|【自动续跑|【自动托管完成】|【auto-resume|【auto-finished】/i;
     for (const root of activeRoots) {
       const turns = root.querySelectorAll(CONVERSATION_TURN_SELECTOR);
       for (const el of turns) {
@@ -4083,7 +4083,7 @@ export function bootUserscript(): void {
       }
     }
 
-    // 若为活跃 Autopilot 对话且回复尾部出现客套早停询问，按漏发哨兵自动拉回
+    // 若为活跃 /go 对话且回复尾部出现客套早停询问，按漏发哨兵自动拉回
     if (allowMissingFallback) {
       const tailText = lines.slice(-6).join('\n');
       if (UNFINISHED_HANDOFF_PATTERNS.some((re) => re.test(tailText))) {
@@ -4341,7 +4341,7 @@ export function bootUserscript(): void {
     inputEl.dispatchEvent(new KeyboardEvent('keyup', enterInit));
   }
 
-  function hasAutopilotSendSucceeded(inputEl, prevUserTurnCount) {
+  function hasGoSendSucceeded(inputEl, prevUserTurnCount) {
     if (isGeminiGenerating()) return true;
     if (getUserTurnCount() > prevUserTurnCount) return true;
     const liveInput = inputEl && inputEl.isConnected ? inputEl : findGeminiComposerInput();
@@ -4354,10 +4354,10 @@ export function bootUserscript(): void {
     const startedOnNewChat = isNewChatPage();
 
     const checkSendConfirmed = (el) =>
-      (startedOnNewChat && isChatPage()) || hasAutopilotSendSucceeded(el, prevUserTurnCount);
+      (startedOnNewChat && isChatPage()) || hasGoSendSucceeded(el, prevUserTurnCount);
 
     const finish = (ok, detail) => {
-      autopilotSendInFlight = false;
+      goSendInFlight = false;
       if (typeof onDone === 'function') onDone(ok, detail);
     };
 
@@ -4366,7 +4366,7 @@ export function bootUserscript(): void {
       let btnAttempt = 0;
 
       const pageAllowed = isChatPage() || (Boolean(sendOpts?.allowNewChatPage) && isNewChatPage());
-      if ((!sendOpts?.bypassAutopilotGuard && (!enabled || !autopilotEnabled)) || !pageAllowed) {
+      if ((!sendOpts?.bypassGoGuard && (!enabled || !goEnabled)) || !pageAllowed) {
         finish(false, 'aborted');
         return;
       }
@@ -4389,8 +4389,8 @@ export function bootUserscript(): void {
       }
 
       const singleSubmit = Boolean(sendOpts?.singleSubmit);
-      const maxVerifyChecks = singleSubmit ? 20 : CONFIG.autopilotSendVerifyChecks;
-      const verifyIntervalMs = singleSubmit ? 500 : CONFIG.autopilotSendVerifyIntervalMs;
+      const maxVerifyChecks = singleSubmit ? 20 : CONFIG.goSendVerifyChecks;
+      const verifyIntervalMs = singleSubmit ? 500 : CONFIG.goSendVerifyIntervalMs;
 
       const verifyAfterTrigger = (triggerDesc) => {
         let verifyCheck = 0;
@@ -4398,7 +4398,7 @@ export function bootUserscript(): void {
           verifyCheck += 1;
           if (checkSendConfirmed(inputEl)) {
             log(
-              `Autopilot 已确认发出 "${textToSend.slice(0, 24)}${
+              `/go 已确认发出 "${textToSend.slice(0, 24)}${
                 textToSend.length > 24 ? '…' : ''
               }"（第 ${round} 轮 / ${triggerDesc} / 写入: ${writeMethod}）`
             );
@@ -4420,15 +4420,15 @@ export function bootUserscript(): void {
             return;
           }
 
-          if (round < CONFIG.autopilotSendMaxRounds) {
+          if (round < CONFIG.goSendMaxRounds) {
             log(
-              `Autopilot 第 ${round} 轮发送未生效（输入框仍有未发送文本），准备第 ${round + 1} 轮重试...`
+              `/go 第 ${round} 轮发送未生效（输入框仍有未发送文本），准备第 ${round + 1} 轮重试...`
             );
             window.setTimeout(runRound, 400);
           } else {
             log(
-              `Autopilot 连续 ${round} 轮尝试发送均未生效，将在 ${Math.round(
-                CONFIG.autopilotSendRetryCooldownMs / 1000
+              `/go 连续 ${round} 轮尝试发送均未生效，将在 ${Math.round(
+                CONFIG.goSendRetryCooldownMs / 1000
               )}s 后重新尝试`
             );
             finish(false, 'send_not_verified');
@@ -4449,7 +4449,7 @@ export function bootUserscript(): void {
         if (sendBtn) {
           dispatchRobustClick(sendBtn);
           // 最后一轮若点击按钮后仍卡住，同时补一次 Enter 兜底（单次提交模式禁止二次触发）
-          if (!singleSubmit && round === CONFIG.autopilotSendMaxRounds) {
+          if (!singleSubmit && round === CONFIG.goSendMaxRounds) {
             window.setTimeout(() => {
               if (!checkSendConfirmed(inputEl)) {
                 dispatchEnterToSubmit(inputEl);
@@ -4460,8 +4460,8 @@ export function bootUserscript(): void {
           return;
         }
 
-        if (btnAttempt < CONFIG.autopilotSendBtnMaxRetries) {
-          window.setTimeout(tryClickSend, CONFIG.autopilotSendBtnPollMs);
+        if (btnAttempt < CONFIG.goSendBtnMaxRetries) {
+          window.setTimeout(tryClickSend, CONFIG.goSendBtnPollMs);
           return;
         }
 
@@ -4469,26 +4469,26 @@ export function bootUserscript(): void {
         verifyAfterTrigger('enter-fallback');
       };
 
-      window.setTimeout(tryClickSend, CONFIG.autopilotSendBtnPollMs);
+      window.setTimeout(tryClickSend, CONFIG.goSendBtnPollMs);
     };
 
     runRound();
   }
 
-  function sendAutopilotContinueMessage(textToSend, onDone, sendOpts = {}) {
-    if (autopilotSendInFlight) {
+  function sendGoContinueMessage(textToSend, onDone, sendOpts = {}) {
+    if (goSendInFlight) {
       if (typeof onDone === 'function') onDone(false, 'in_flight');
       return { ok: false, reason: 'in_flight' };
     }
 
     const inputEl = findGeminiComposerInput();
     if (!inputEl) {
-      log('Autopilot 续跑失败：未找到 Gemini 输入框');
+      log('/go 续跑失败：未找到 Gemini 输入框');
       if (typeof onDone === 'function') onDone(false, 'no_input');
       return { ok: false, reason: 'no_input' };
     }
 
-    autopilotSendInFlight = true;
+    goSendInFlight = true;
     const prevUserTurnCount = getUserTurnCount();
 
     try {
@@ -4505,21 +4505,21 @@ export function bootUserscript(): void {
       );
       return { ok: true, reason: writeMethod };
     } catch (err) {
-      autopilotSendInFlight = false;
-      console.error('[Gemini Auto Allow] Autopilot 自动发送异常:', err);
+      goSendInFlight = false;
+      console.error('[Gemini Auto Allow] /go 自动发送异常:', err);
       if (typeof onDone === 'function') onDone(false, 'exception');
       return { ok: false, reason: 'exception' };
     }
   }
 
-  function tryFlushStuckAutopilotComposerText(now = Date.now()) {
+  function tryFlushStuckGoComposerText(now = Date.now()) {
     if (
-      autopilotSendInFlight ||
-      pendingAutopilotTimer !== null ||
+      goSendInFlight ||
+      pendingGoTimer !== null ||
       now - lastAgentBusSendAt < 30000 ||
-      now < autopilotSendRetryCooldownUntil ||
-      autopilotStatus === 'done' ||
-      autopilotStatus === 'limit_reached'
+      now < goSendRetryCooldownUntil ||
+      goStatus === 'done' ||
+      goStatus === 'limit_reached'
     ) {
       stuckComposerTextValue = '';
       stuckComposerTextFirstSeenAt = 0;
@@ -4534,7 +4534,7 @@ export function bootUserscript(): void {
     }
 
     const curText = getComposerPlainText(inputEl);
-    if (!curText || !AUTOPILOT_OWN_TEXTS.has(curText)) {
+    if (!curText || !GO_OWN_TEXTS.has(curText)) {
       stuckComposerTextValue = '';
       stuckComposerTextFirstSeenAt = 0;
       return false;
@@ -4546,42 +4546,42 @@ export function bootUserscript(): void {
       return false;
     }
 
-    if (now - stuckComposerTextFirstSeenAt < CONFIG.autopilotStuckTextAutoFlushMs) {
+    if (now - stuckComposerTextFirstSeenAt < CONFIG.goStuckTextAutoFlushMs) {
       return false;
     }
 
     stuckComposerTextValue = '';
     stuckComposerTextFirstSeenAt = 0;
-    autopilotStatus = 'pending';
-    autopilotReason = '补发滞留的续跑消息';
-    updateAutopilotUI();
+    goStatus = 'pending';
+    goReason = '补发滞留的续跑消息';
+    updateGoUI();
     log(`检测到输入框滞留未发出的续跑文案 "${curText.slice(0, 20)}"，自动触发补发...`);
 
-    sendAutopilotContinueMessage(curText, (ok) => {
+    sendGoContinueMessage(curText, (ok) => {
       if (ok) {
-        autopilotStatus = 'idle';
-        autopilotReason = '已补发滞留续跑文案';
+        goStatus = 'idle';
+        goReason = '已补发滞留续跑文案';
         persistTabState();
-        resetNormalRefresh('Autopilot 已自动补发滞留的续跑消息');
+        resetNormalRefresh('/go 已自动补发滞留的续跑消息');
       } else {
-        autopilotSendRetryCooldownUntil = Date.now() + CONFIG.autopilotSendRetryCooldownMs;
-        autopilotStatus = 'idle';
+        goSendRetryCooldownUntil = Date.now() + CONFIG.goSendRetryCooldownMs;
+        goStatus = 'idle';
       }
-      updateAutopilotUI();
+      updateGoUI();
     });
     return true;
   }
 
-  function cancelPendingAutopilot(reason = '') {
-    if (pendingAutopilotTimer !== null) {
-      window.clearTimeout(pendingAutopilotTimer);
-      pendingAutopilotTimer = null;
-      pendingAutopilotKey = '';
-      if (autopilotStatus === 'pending') {
-        autopilotStatus = 'idle';
+  function cancelPendingGo(reason = '') {
+    if (pendingGoTimer !== null) {
+      window.clearTimeout(pendingGoTimer);
+      pendingGoTimer = null;
+      pendingGoKey = '';
+      if (goStatus === 'pending') {
+        goStatus = 'idle';
       }
-      if (reason) log(`已取消待执行的 Autopilot 自动续跑（${reason}）`);
-      updateAutopilotUI();
+      if (reason) log(`已取消待执行的 /go 自动续跑（${reason}）`);
+      updateGoUI();
     }
   }
 
@@ -4589,34 +4589,34 @@ export function bootUserscript(): void {
     return `${latest.count}|${sentinel.type}|${sentinel.rawLine}|${latest.text.length}`;
   }
 
-  function resetAutopilotState(reason = '手动重置') {
-    cancelPendingAutopilot(reason);
+  function resetGoState(reason = '手动重置') {
+    cancelPendingGo(reason);
     const latest = findLatestModelResponse();
     const currentSentinel = latest ? parseLastLineSentinel(latest.text, false) : null;
     manuallyResetDoneSentinelKey =
       currentSentinel && currentSentinel.type === 'done'
         ? buildSentinelKey(latest, currentSentinel)
         : '';
-    autopilotCount = 0;
-    autopilotLastFp = '';
-    autopilotSameFpCount = 0;
-    autopilotStatus = 'idle';
-    autopilotReason = '';
+    goCount = 0;
+    goLastFp = '';
+    goSameFpCount = 0;
+    goStatus = 'idle';
+    goReason = '';
     waitingSubagentSource = '';
-    autopilotSendRetryCooldownUntil = 0;
+    goSendRetryCooldownUntil = 0;
     stuckComposerTextValue = '';
     stuckComposerTextFirstSeenAt = 0;
     persistTabState();
-    resetNormalRefresh(`Autopilot 状态重置（${reason}）`);
-    updateAutopilotUI();
+    resetNormalRefresh(`/go 状态重置（${reason}）`);
+    updateGoUI();
     updateCollapsedPillUI();
-    log(`Autopilot 续跑计数器与完成态已重置（${reason}）`);
+    log(`/go 续跑计数器与完成态已重置（${reason}）`);
   }
 
-  function scanAutopilotSentinel() {
+  function scanGoSentinel() {
     if (!IS_TOP || !enabled || !isChatPage()) return;
     if (refreshMode === 'quota_wait') {
-      cancelPendingAutopilot('处于限额等待态');
+      cancelPendingGo('处于限额等待态');
       return;
     }
 
@@ -4624,43 +4624,43 @@ export function bootUserscript(): void {
       lastTurnSawGenerating = true;
       // 用户或模型开始了新一轮生成时，自动解除之前的终态与等待态
       if (
-        autopilotStatus === 'done' ||
-        autopilotStatus === 'turn_done' ||
-        autopilotStatus === 'turn_stopped' ||
-        autopilotStatus === 'waiting_subagent' ||
-        autopilotStatus === 'needs_user'
+        goStatus === 'done' ||
+        goStatus === 'turn_done' ||
+        goStatus === 'turn_stopped' ||
+        goStatus === 'waiting_subagent' ||
+        goStatus === 'needs_user'
       ) {
-        const prevStatus = autopilotStatus;
-        autopilotStatus = 'idle';
-        autopilotReason = '';
+        const prevStatus = goStatus;
+        goStatus = 'idle';
+        goReason = '';
         waitingSubagentSource = '';
         if (prevStatus === 'done') {
-          autopilotCount = 0;
-          autopilotLastFp = '';
-          autopilotSameFpCount = 0;
-          resetNormalRefresh('检测到新一轮生成，解除 AUTOPILOT_DONE 停刷态');
+          goCount = 0;
+          goLastFp = '';
+          goSameFpCount = 0;
+          resetNormalRefresh('检测到新一轮生成，解除 【自动托管完成】 停刷态');
         }
         persistTabState();
         syncCurrentTabStatusIfChanged();
-        updateAutopilotUI();
+        updateGoUI();
         updateCollapsedPillUI();
       }
       stuckComposerTextValue = '';
       stuckComposerTextFirstSeenAt = 0;
       lastObservedModelMsgChangedAt = Date.now();
-      cancelPendingAutopilot('模型仍在生成中');
+      cancelPendingGo('模型仍在生成中');
       return;
     }
 
-    if (autopilotSendInFlight) return;
+    if (goSendInFlight) return;
 
     const now = Date.now();
     // 优先兜底补发输入框中滞留未发出的脚本续跑文案（如 "继续"）
-    if (autopilotEnabled && tryFlushStuckAutopilotComposerText(now)) {
+    if (goEnabled && tryFlushStuckGoComposerText(now)) {
       return;
     }
 
-    if (autopilotEnabled && now < autopilotSendRetryCooldownUntil) {
+    if (goEnabled && now < goSendRetryCooldownUntil) {
       return;
     }
 
@@ -4670,13 +4670,13 @@ export function bootUserscript(): void {
       const nextReason = activeSubagent.reason || '后台子任务仍在运行';
       lastTurnSawGenerating = false;
       waitingSubagentSource = 'native';
-      if (autopilotStatus !== 'waiting_subagent' || autopilotReason !== nextReason) {
-        cancelPendingAutopilot('检测到原生子智能体运行中');
-        autopilotStatus = 'waiting_subagent';
-        autopilotReason = nextReason;
+      if (goStatus !== 'waiting_subagent' || goReason !== nextReason) {
+        cancelPendingGo('检测到原生子智能体运行中');
+        goStatus = 'waiting_subagent';
+        goReason = nextReason;
         persistTabState();
         syncCurrentTabStatusIfChanged();
-        updateAutopilotUI();
+        updateGoUI();
         updateCollapsedPillUI();
         log(`检测到原生子智能体运行中：${nextReason}`);
       }
@@ -4684,13 +4684,13 @@ export function bootUserscript(): void {
     }
 
     // 若先前仅因原生 DOM 指示器进入等待态且指示器已消失，解除等待态以便继续评估最新回复状态
-    if (autopilotStatus === 'waiting_subagent' && waitingSubagentSource === 'native') {
-      autopilotStatus = 'idle';
-      autopilotReason = '';
+    if (goStatus === 'waiting_subagent' && waitingSubagentSource === 'native') {
+      goStatus = 'idle';
+      goReason = '';
       waitingSubagentSource = '';
       persistTabState();
       syncCurrentTabStatusIfChanged();
-      updateAutopilotUI();
+      updateGoUI();
       updateCollapsedPillUI();
       log('原生子智能体运行指示器已消失，恢复常规状态评估');
     }
@@ -4706,31 +4706,31 @@ export function bootUserscript(): void {
       return;
     }
 
-    if (now - lastObservedModelMsgChangedAt < CONFIG.autopilotSentinelStableMs) {
+    if (now - lastObservedModelMsgChangedAt < CONFIG.goSentinelStableMs) {
       return;
     }
 
     const sentinel = parseLastLineSentinel(
       latest.text,
-      Boolean(autopilotEnabled) && isAutopilotConversation(),
+      Boolean(goEnabled) && isGoConversation(),
     );
     if (!sentinel) {
       // 无显式哨兵且刚观察到本轮从生成中停止时，标记中性弱态 turn_stopped，避免漏看且不误判语义
       if (
         lastTurnSawGenerating &&
-        autopilotStatus !== 'done' &&
-        autopilotStatus !== 'turn_done' &&
-        autopilotStatus !== 'turn_stopped' &&
-        autopilotStatus !== 'waiting_subagent' &&
-        autopilotStatus !== 'needs_user' &&
-        autopilotStatus !== 'limit_reached'
+        goStatus !== 'done' &&
+        goStatus !== 'turn_done' &&
+        goStatus !== 'turn_stopped' &&
+        goStatus !== 'waiting_subagent' &&
+        goStatus !== 'needs_user' &&
+        goStatus !== 'limit_reached'
       ) {
         lastTurnSawGenerating = false;
-        autopilotStatus = 'turn_stopped';
-        autopilotReason = '';
+        goStatus = 'turn_stopped';
+        goReason = '';
         persistTabState();
         syncCurrentTabStatusIfChanged();
-        updateAutopilotUI();
+        updateGoUI();
         updateCollapsedPillUI();
         log('本轮生成已停止（未附显式状态），标记为本轮结束');
       }
@@ -4741,29 +4741,29 @@ export function bootUserscript(): void {
 
     if (sentinel.type === 'done') {
       // done 状态判定具备幂等性：只要当前未处于 done 且非针对本条回复的手动重置，就不应被历史 handledSentinelKeySet 拦死
-      if (autopilotStatus === 'done') {
+      if (goStatus === 'done') {
         return;
       }
       if (manuallyResetDoneSentinelKey && manuallyResetDoneSentinelKey === sentinelKey) {
         return;
       }
-      cancelPendingAutopilot('检测到 AUTOPILOT_DONE');
-      clearAllPendingClicks('检测到 AUTOPILOT_DONE');
-      clearStuckWatch('检测到 AUTOPILOT_DONE');
+      cancelPendingGo('检测到 【自动托管完成】');
+      clearAllPendingClicks('检测到 【自动托管完成】');
+      clearStuckWatch('检测到 【自动托管完成】');
       rememberHandledSentinelKey(sentinelKey);
       manuallyResetDoneSentinelKey = '';
-      autopilotStatus = 'done';
-      autopilotReason = '任务全部完成（已自动停止刷新）';
-      autopilotCount = 0;
-      autopilotLastFp = '';
-      autopilotSameFpCount = 0;
+      goStatus = 'done';
+      goReason = '任务全部完成（已自动停止刷新）';
+      goCount = 0;
+      goLastFp = '';
+      goSameFpCount = 0;
       persistTabState();
       syncCurrentTabStatusIfChanged();
       updateToggleUI();
-      updateAutopilotUI();
+      updateGoUI();
       updateCollapsedPillUI();
       updateUsageUI(true);
-      log('检测到 AUTOPILOT_DONE，任务已全部完成，自动停止定时刷新与续跑');
+      log('检测到 【自动托管完成】，任务已全部完成，自动停止定时刷新与续跑');
       return;
     }
 
@@ -4771,36 +4771,36 @@ export function bootUserscript(): void {
       // 主回复已停止但子任务仍在运行，显式保持等待态，严禁标为已完成
       const nextReason = sentinel.reason || '后台子任务仍在运行';
       lastTurnSawGenerating = false;
-      if (autopilotStatus === 'waiting_subagent' && autopilotReason === nextReason) {
+      if (goStatus === 'waiting_subagent' && goReason === nextReason) {
         return;
       }
-      cancelPendingAutopilot('检测到后台子任务运行中');
+      cancelPendingGo('检测到后台子任务运行中');
       rememberHandledSentinelKey(sentinelKey);
       waitingSubagentSource = 'sentinel';
-      autopilotStatus = 'waiting_subagent';
-      autopilotReason = nextReason;
+      goStatus = 'waiting_subagent';
+      goReason = nextReason;
       persistTabState();
       syncCurrentTabStatusIfChanged();
-      updateAutopilotUI();
+      updateGoUI();
       updateCollapsedPillUI();
       log(`检测到等待子任务状态：${nextReason}`);
       return;
     }
 
     if (sentinel.type === 'turn_done') {
-      // 非托管显式完成态，标记为已完成但不触发 Autopilot 专用停刷逻辑
+      // 非托管显式完成态，标记为已完成但不触发 /go 专用停刷逻辑
       const nextReason = sentinel.reason || '';
       lastTurnSawGenerating = false;
-      if (autopilotStatus === 'turn_done' && autopilotReason === nextReason) {
+      if (goStatus === 'turn_done' && goReason === nextReason) {
         return;
       }
-      cancelPendingAutopilot('检测到显式已完成状态');
+      cancelPendingGo('检测到显式已完成状态');
       rememberHandledSentinelKey(sentinelKey);
-      autopilotStatus = 'turn_done';
-      autopilotReason = nextReason;
+      goStatus = 'turn_done';
+      goReason = nextReason;
       persistTabState();
       syncCurrentTabStatusIfChanged();
-      updateAutopilotUI();
+      updateGoUI();
       updateCollapsedPillUI();
       log(nextReason ? `检测到已完成状态：${nextReason}` : '检测到已完成状态');
       return;
@@ -4810,26 +4810,26 @@ export function bootUserscript(): void {
       // 待人工断点严禁自动续跑，立即取消待发送定时器并同步橙色状态
       const nextReason = sentinel.reason || '等待你的回复或决策';
       lastTurnSawGenerating = false;
-      if (autopilotStatus === 'needs_user' && autopilotReason === nextReason) {
+      if (goStatus === 'needs_user' && goReason === nextReason) {
         return;
       }
-      cancelPendingAutopilot('检测到待人工介入');
+      cancelPendingGo('检测到待人工介入');
       rememberHandledSentinelKey(sentinelKey);
-      autopilotStatus = 'needs_user';
-      autopilotReason = nextReason;
+      goStatus = 'needs_user';
+      goReason = nextReason;
       persistTabState();
       syncCurrentTabStatusIfChanged();
-      updateAutopilotUI();
+      updateGoUI();
       updateCollapsedPillUI();
       log(`检测到待人工状态：${nextReason}`);
       return;
     }
 
-    if (!autopilotEnabled) {
+    if (!goEnabled) {
       return;
     }
 
-    if (handledSentinelKeySet.has(sentinelKey) || pendingAutopilotKey === sentinelKey) {
+    if (handledSentinelKeySet.has(sentinelKey) || pendingGoKey === sentinelKey) {
       return;
     }
 
@@ -4838,25 +4838,25 @@ export function bootUserscript(): void {
       sentinel.type === 'human_override' ||
       sentinel.type === 'missing_sentinel_continue'
     ) {
-      if (autopilotStatus === 'limit_reached') {
+      if (goStatus === 'limit_reached') {
         return;
       }
 
-      if (autopilotCount >= CONFIG.autopilotMaxContinues) {
+      if (goCount >= CONFIG.goMaxContinues) {
         rememberHandledSentinelKey(sentinelKey);
-        autopilotStatus = 'limit_reached';
-        autopilotReason = `已达上限 ${CONFIG.autopilotMaxContinues} 次`;
+        goStatus = 'limit_reached';
+        goReason = `已达上限 ${CONFIG.goMaxContinues} 次`;
         persistTabState();
-        updateAutopilotUI();
+        updateGoUI();
         updateCollapsedPillUI();
-        log(`Autopilot 达到最大连续续跑次数 (${CONFIG.autopilotMaxContinues})，已暂停自动续跑`);
+        log(`/go 达到最大连续续跑次数 (${CONFIG.goMaxContinues})，已暂停自动续跑`);
         return;
       }
 
       const isSameFp =
         sentinel.type === 'continue' &&
         Boolean(sentinel.fingerprint) &&
-        sentinel.fingerprint === autopilotLastFp;
+        sentinel.fingerprint === goLastFp;
 
       let delayMs;
       let textToSend;
@@ -4864,82 +4864,82 @@ export function bootUserscript(): void {
 
       if (sentinel.type === 'human_override') {
         delayMs = getRandomInt(
-          CONFIG.autopilotHumanRetryDelayMinMs,
-          CONFIG.autopilotHumanRetryDelayMaxMs
+          CONFIG.goHumanRetryDelayMinMs,
+          CONFIG.goHumanRetryDelayMaxMs
         );
-        textToSend = CONFIG.autopilotHumanContinueText;
+        textToSend = CONFIG.goHumanContinueText;
         modeDesc = `禁止 HUMAN 停机，冷却 ${(delayMs / 1000).toFixed(1)}s 后自动续跑`;
       } else if (sentinel.type === 'missing_sentinel_continue') {
         delayMs = getRandomInt(
-          CONFIG.autopilotMissingSentinelDelayMinMs,
-          CONFIG.autopilotMissingSentinelDelayMaxMs
+          CONFIG.goMissingSentinelDelayMinMs,
+          CONFIG.goMissingSentinelDelayMaxMs
         );
-        textToSend = CONFIG.autopilotMissingSentinelText;
+        textToSend = CONFIG.goMissingSentinelText;
         modeDesc = `检测到早停话术，冷却 ${(delayMs / 1000).toFixed(1)}s 后自动拉回`;
       } else if (isSameFp) {
         delayMs = getRandomInt(
-          CONFIG.autopilotSameFpDelayMinMs,
-          CONFIG.autopilotSameFpDelayMaxMs
+          CONFIG.goSameFpDelayMinMs,
+          CONFIG.goSameFpDelayMaxMs
         );
-        textToSend = CONFIG.autopilotContinueText;
-        modeDesc = `相同指纹第 ${autopilotSameFpCount + 1} 次退避 ${(delayMs / 1000).toFixed(
+        textToSend = CONFIG.goContinueText;
+        modeDesc = `相同指纹第 ${goSameFpCount + 1} 次退避 ${(delayMs / 1000).toFixed(
           1
         )}s 后继续`;
       } else {
         delayMs = getRandomClickDelayMs();
-        textToSend = CONFIG.autopilotContinueText;
+        textToSend = CONFIG.goContinueText;
         modeDesc = `${(delayMs / 1000).toFixed(1)}s 后自动续跑`;
       }
 
-      pendingAutopilotKey = sentinelKey;
-      autopilotStatus = 'pending';
-      autopilotReason = sentinel.fingerprint || sentinel.reason || '准备续跑';
+      pendingGoKey = sentinelKey;
+      goStatus = 'pending';
+      goReason = sentinel.fingerprint || sentinel.reason || '准备续跑';
       syncCurrentTabStatusIfChanged();
-      updateAutopilotUI();
+      updateGoUI();
       updateCollapsedPillUI();
 
       log(
-        `检测到 ${sentinel.rawLine}（第 ${autopilotCount + 1}/${
-          CONFIG.autopilotMaxContinues
+        `检测到 ${sentinel.rawLine}（第 ${goCount + 1}/${
+          CONFIG.goMaxContinues
         } 次续跑，${modeDesc}）`
       );
 
-      pendingAutopilotTimer = window.setTimeout(() => {
-        pendingAutopilotTimer = null;
-        pendingAutopilotKey = '';
+      pendingGoTimer = window.setTimeout(() => {
+        pendingGoTimer = null;
+        pendingGoKey = '';
 
-        if (!enabled || !autopilotEnabled || !isChatPage() || isGeminiGenerating()) {
-          autopilotStatus = 'idle';
-          updateAutopilotUI();
+        if (!enabled || !goEnabled || !isChatPage() || isGeminiGenerating()) {
+          goStatus = 'idle';
+          updateGoUI();
           return;
         }
 
-        sendAutopilotContinueMessage(textToSend, (ok) => {
+        sendGoContinueMessage(textToSend, (ok) => {
           if (ok) {
             rememberHandledSentinelKey(sentinelKey);
-            autopilotCount += 1;
+            goCount += 1;
             if (sentinel.type === 'continue' && sentinel.fingerprint) {
-              if (sentinel.fingerprint === autopilotLastFp) {
-                autopilotSameFpCount += 1;
+              if (sentinel.fingerprint === goLastFp) {
+                goSameFpCount += 1;
               } else {
-                autopilotLastFp = sentinel.fingerprint;
-                autopilotSameFpCount = 0;
+                goLastFp = sentinel.fingerprint;
+                goSameFpCount = 0;
               }
             } else {
-              autopilotSameFpCount = 0;
+              goSameFpCount = 0;
             }
-            autopilotStatus = 'idle';
-            autopilotReason = sentinel.fingerprint || sentinel.reason || '';
+            goStatus = 'idle';
+            goReason = sentinel.fingerprint || sentinel.reason || '';
             persistTabState();
             resetNormalRefresh(
-              `Autopilot 已自动续跑（${autopilotCount}/${CONFIG.autopilotMaxContinues}）`
+              `/go 已自动续跑（${goCount}/${CONFIG.goMaxContinues}）`
             );
-            updateAutopilotUI();
+            updateGoUI();
           } else {
             // 发送未确认生效时绝不标记 sentinelKey 为已处理，冷却后自动重试
-            autopilotSendRetryCooldownUntil = Date.now() + CONFIG.autopilotSendRetryCooldownMs;
-            autopilotStatus = 'idle';
-            updateAutopilotUI();
+            goSendRetryCooldownUntil = Date.now() + CONFIG.goSendRetryCooldownMs;
+            goStatus = 'idle';
+            updateGoUI();
           }
         });
       }, delayMs);
@@ -5275,7 +5275,7 @@ export function bootUserscript(): void {
           btn
         );
         updateToggleUI();
-        // 关闭弹窗后立即复扫，第一时间释放被遮挡的允许按钮或 Autopilot 续跑
+        // 关闭弹窗后立即复扫，第一时间释放被遮挡的允许按钮或 /go 续跑
         scheduleScan();
       } catch (err) {
         console.error('[Gemini Auto Allow] 关闭遮挡弹窗失败:', err);
@@ -5708,7 +5708,7 @@ export function bootUserscript(): void {
     } catch {}
 
     clearAllPendingClicks(reason);
-    cancelPendingAutopilot(reason);
+    cancelPendingGo(reason);
     clearAutoPresetMenuPollTimer();
     clearStuckWatch(reason);
 
@@ -6448,7 +6448,7 @@ export function bootUserscript(): void {
   function enterQuotaWaitMode(parsedTime) {
     if (!isChatPage()) return;
     clearAllPendingClicks('检测到用量限额提示');
-    cancelPendingAutopilot('检测到用量限额提示');
+    cancelPendingGo('检测到用量限额提示');
     triggerAgentBusFailoverIfActive('当前账号触发 5h/周用量限额');
     pendingStuckCandidate = null;
     const now = Date.now();
@@ -6741,7 +6741,7 @@ export function bootUserscript(): void {
     if (!onChatPage) {
       const reason = isNewChatPage() ? '位于新对话页面' : '位于非对话页面';
       clearAllPendingClicks(reason);
-      cancelPendingAutopilot(reason);
+      cancelPendingGo(reason);
       return;
     }
 
@@ -6801,7 +6801,7 @@ export function bootUserscript(): void {
     if (!onChatPage) return;
 
     evaluateStuckRefreshWatch(allStuckHits, candidates);
-    scanAutopilotSentinel();
+    scanGoSentinel();
   }
 
   function scheduleScan() {
@@ -6831,7 +6831,7 @@ export function bootUserscript(): void {
       scheduleScan();
     } else {
       clearAllPendingClicks('脚本已暂停');
-      cancelPendingAutopilot('脚本已暂停');
+      cancelPendingGo('脚本已暂停');
       refreshMode = 'normal';
       refreshQueuedByGlobal = false;
       refreshDeferredByVerify = false;
@@ -6841,26 +6841,26 @@ export function bootUserscript(): void {
       pendingStuckCandidate = null;
       updateToggleUI();
     }
-    updateAutopilotUI();
+    updateGoUI();
     updateCollapsedPillUI();
     log(enabled ? '已开启自动点击与定时刷新（当前 Tab）' : '已暂停自动点击与定时刷新（当前 Tab）');
   }
 
-  function setAutopilotEnabled(nextState) {
-    autopilotEnabled = Boolean(nextState);
-    if (!autopilotEnabled) {
-      cancelPendingAutopilot('手动暂停续跑');
-    } else if (autopilotStatus === 'limit_reached' || autopilotStatus === 'done') {
-      autopilotCount = 0;
-      autopilotLastFp = '';
-      autopilotStatus = 'idle';
-      autopilotReason = '';
+  function setGoEnabled(nextState) {
+    goEnabled = Boolean(nextState);
+    if (!goEnabled) {
+      cancelPendingGo('手动暂停续跑');
+    } else if (goStatus === 'limit_reached' || goStatus === 'done') {
+      goCount = 0;
+      goLastFp = '';
+      goStatus = 'idle';
+      goReason = '';
     }
     persistTabState();
-    updateAutopilotUI();
+    updateGoUI();
     updateCollapsedPillUI();
-    if (autopilotEnabled && enabled) scheduleScan();
-    log(autopilotEnabled ? '已开启 Autopilot 哨兵自动续跑' : '已关闭 Autopilot 哨兵自动续跑');
+    if (goEnabled && enabled) scheduleScan();
+    log(goEnabled ? '已开启 /go 哨兵自动续跑' : '已关闭 /go 哨兵自动续跑');
   }
 
   // ================== 移动端友好悬浮 UI、贴边折叠与多账号面板 ==================
@@ -7238,7 +7238,7 @@ export function bootUserscript(): void {
   }
 
   function hasCurrentTabAlert() {
-    if (autopilotEnabled && autopilotStatus === 'limit_reached') {
+    if (goEnabled && goStatus === 'limit_reached') {
       return true;
     }
     if (enabled && IS_TOP && CONFIG.enableAutoRefresh && (refreshMode === 'stuck_watch' || refreshMode === 'quota_wait')) {
@@ -7263,10 +7263,10 @@ export function bootUserscript(): void {
     let dotColor = '#6b7280';
     if (enabled) {
       if (!isChatPage()) dotColor = '#71717a';
-      else if (autopilotStatus === 'done' || autopilotStatus === 'turn_done') dotColor = getStatusDotColor('done');
-      else if (autopilotStatus === 'waiting_subagent') dotColor = getStatusDotColor('waiting_subagent');
-      else if (autopilotStatus === 'needs_user') dotColor = getStatusDotColor('needs_user');
-      else if (autopilotStatus === 'turn_stopped') dotColor = getStatusDotColor('turn_stopped');
+      else if (goStatus === 'done' || goStatus === 'turn_done') dotColor = getStatusDotColor('done');
+      else if (goStatus === 'waiting_subagent') dotColor = getStatusDotColor('waiting_subagent');
+      else if (goStatus === 'needs_user') dotColor = getStatusDotColor('needs_user');
+      else if (goStatus === 'turn_stopped') dotColor = getStatusDotColor('turn_stopped');
       else if (refreshMode === 'stuck_watch') dotColor = '#f59e0b';
       else if (refreshMode === 'quota_wait') dotColor = '#c084fc';
       else dotColor = '#34d399';
@@ -7356,76 +7356,76 @@ export function bootUserscript(): void {
     }
   }
 
-  function updateAutopilotUI() {
-    if (!autopilotBtn || !autopilotMetaEl || !autopilotSwitchEl) return;
+  function updateGoUI() {
+    if (!goBtn || !goMetaEl || !goSwitchEl) return;
 
-    if (!autopilotEnabled) {
-      autopilotMetaEl.textContent = `OFF · ${autopilotCount}/${CONFIG.autopilotMaxContinues}`;
-      autopilotMetaEl.style.color = '#71717a';
-      setQuietSwitchVisual(autopilotSwitchEl, false);
-      autopilotBtn.title = '点击开启当前 Tab 的 Autopilot 哨兵自动续跑';
+    if (!goEnabled) {
+      goMetaEl.textContent = `OFF · ${goCount}/${CONFIG.goMaxContinues}`;
+      goMetaEl.style.color = '#71717a';
+      setQuietSwitchVisual(goSwitchEl, false);
+      goBtn.title = '点击开启当前 Tab 的 /go 哨兵自动续跑';
       return;
     }
 
     if (IS_TOP && !isChatPage()) {
       const onNewChat = isNewChatPage();
-      autopilotMetaEl.textContent = onNewChat ? '新对话待机' : '非对话待机';
-      autopilotMetaEl.style.color = '#a1a1aa';
-      setQuietSwitchVisual(autopilotSwitchEl, true, '#52525b');
-      autopilotBtn.title = onNewChat
+      goMetaEl.textContent = onNewChat ? '新对话待机' : '非对话待机';
+      goMetaEl.style.color = '#a1a1aa';
+      setQuietSwitchVisual(goSwitchEl, true, '#52525b');
+      goBtn.title = onNewChat
         ? '当前为 /app 新对话页面，发送首条消息进入会话后自动启用续跑'
         : '当前为非对话页面，自动续跑暂不启用';
       return;
     }
 
-    switch (autopilotStatus) {
+    switch (goStatus) {
       case 'pending':
-        autopilotMetaEl.textContent = `续跑中… ${autopilotCount + 1}/${CONFIG.autopilotMaxContinues}`;
-        autopilotMetaEl.style.color = '#93c5fd';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#3b82f6');
-        autopilotBtn.title = `即将自动发送 "${CONFIG.autopilotContinueText}"（${autopilotReason}）`;
+        goMetaEl.textContent = `续跑中… ${goCount + 1}/${CONFIG.goMaxContinues}`;
+        goMetaEl.style.color = '#93c5fd';
+        setQuietSwitchVisual(goSwitchEl, true, '#3b82f6');
+        goBtn.title = `即将自动发送 "${CONFIG.goContinueText}"（${goReason}）`;
         break;
       case 'done':
-        autopilotMetaEl.textContent = '已完工停刷 ✓';
-        autopilotMetaEl.style.color = '#93c5fd';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#2563eb');
-        autopilotBtn.title = '检测到 AUTOPILOT_DONE，已自动停止刷新与续跑（点击可重置恢复）';
+        goMetaEl.textContent = '已完工停刷 ✓';
+        goMetaEl.style.color = '#93c5fd';
+        setQuietSwitchVisual(goSwitchEl, true, '#2563eb');
+        goBtn.title = '检测到 【自动托管完成】，已自动停止刷新与续跑（点击可重置恢复）';
         break;
       case 'turn_done':
-        autopilotMetaEl.textContent = '已完成 ✓';
-        autopilotMetaEl.style.color = '#93c5fd';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#2563eb');
-        autopilotBtn.title = autopilotReason ? `已完成：${autopilotReason}` : '当前对话已显式结束';
+        goMetaEl.textContent = '已完成 ✓';
+        goMetaEl.style.color = '#93c5fd';
+        setQuietSwitchVisual(goSwitchEl, true, '#2563eb');
+        goBtn.title = goReason ? `已完成：${goReason}` : '当前对话已显式结束';
         break;
       case 'waiting_subagent':
-        autopilotMetaEl.textContent = '等子任务';
-        autopilotMetaEl.style.color = '#fde047';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#ca8a04');
-        autopilotBtn.title = autopilotReason ? `等待子任务：${autopilotReason}` : '后台子任务仍在运行';
+        goMetaEl.textContent = '等子任务';
+        goMetaEl.style.color = '#fde047';
+        setQuietSwitchVisual(goSwitchEl, true, '#ca8a04');
+        goBtn.title = goReason ? `等待子任务：${goReason}` : '后台子任务仍在运行';
         break;
       case 'turn_stopped':
-        autopilotMetaEl.textContent = '本轮结束';
-        autopilotMetaEl.style.color = '#f9a8d4';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#db2777');
-        autopilotBtn.title = '本轮已停止生成（未附显式状态，请切回确认）';
+        goMetaEl.textContent = '本轮结束';
+        goMetaEl.style.color = '#f9a8d4';
+        setQuietSwitchVisual(goSwitchEl, true, '#db2777');
+        goBtn.title = '本轮已停止生成（未附显式状态，请切回确认）';
         break;
       case 'needs_user':
-        autopilotMetaEl.textContent = '待你处理';
-        autopilotMetaEl.style.color = '#fdba74';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#ea580c');
-        autopilotBtn.title = autopilotReason || '当前对话等待你的回复或决策（不会自动续跑）';
+        goMetaEl.textContent = '待你处理';
+        goMetaEl.style.color = '#fdba74';
+        setQuietSwitchVisual(goSwitchEl, true, '#ea580c');
+        goBtn.title = goReason || '当前对话等待你的回复或决策（不会自动续跑）';
         break;
       case 'limit_reached':
-        autopilotMetaEl.textContent = `达上限 ${autopilotCount}`;
-        autopilotMetaEl.style.color = '#fcd34d';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#d97706');
-        autopilotBtn.title = `已达最大连续自动续跑次数 ${CONFIG.autopilotMaxContinues}（点击重置）`;
+        goMetaEl.textContent = `达上限 ${goCount}`;
+        goMetaEl.style.color = '#fcd34d';
+        setQuietSwitchVisual(goSwitchEl, true, '#d97706');
+        goBtn.title = `已达最大连续自动续跑次数 ${CONFIG.goMaxContinues}（点击重置）`;
         break;
       default:
-        autopilotMetaEl.textContent = `${autopilotCount}/${CONFIG.autopilotMaxContinues}`;
-        autopilotMetaEl.style.color = '#a1a1aa';
-        setQuietSwitchVisual(autopilotSwitchEl, true, '#3b82f6');
-        autopilotBtn.title = '二态续跑：AUTOPILOT_CONTINUE/HUMAN 自动延迟发继续并校验送达，AUTOPILOT_DONE 自动停刷';
+        goMetaEl.textContent = `${goCount}/${CONFIG.goMaxContinues}`;
+        goMetaEl.style.color = '#a1a1aa';
+        setQuietSwitchVisual(goSwitchEl, true, '#3b82f6');
+        goBtn.title = '二态续跑：【自动续跑】/HUMAN 自动延迟发继续并校验送达，【自动托管完成】 自动停刷';
         break;
     }
   }
@@ -7490,7 +7490,7 @@ export function bootUserscript(): void {
       return;
     }
 
-    if (IS_TOP && CONFIG.enableAutoRefresh && autopilotStatus === 'done') {
+    if (IS_TOP && CONFIG.enableAutoRefresh && goStatus === 'done') {
       toggleMetaEl.textContent = '已完工停刷 ✓';
       toggleMetaEl.style.color = '#93c5fd';
       setQuietSwitchVisual(toggleSwitchEl, true, '#2563eb');
@@ -8393,7 +8393,7 @@ export function bootUserscript(): void {
         });
 
         for (const { acc, tab: t } of bucket.items) {
-          const apText = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
+          const apText = t.goCount > 0 ? ` · 续${t.goCount}` : '';
           const dotColor = getStatusDotColor(t.status.group);
           const isSleeping = t.status.group === 'sleeping';
           const isRetainedClosed = t.status.group === 'retained_closed';
@@ -8528,7 +8528,7 @@ export function bootUserscript(): void {
             ],
             {
               title: `[账号 #${acc.index}] ${t.status.label} | ${t.title || '对话'}${
-                t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''
+                t.goCount > 0 ? ` | 续跑 ${t.goCount} 次` : ''
               }${actionHint}`,
             }
           );
@@ -8676,7 +8676,7 @@ export function bootUserscript(): void {
         .map(
           (t) =>
             `${t.tabId}:${t.status.group}:${t.status.shortLabel}:${t.title || ''}:${
-              t.autopilotCount || 0
+              t.goCount || 0
             }:${t.sleeping ? 1 : 0}:${t.retainedClosed ? 1 : 0}:${t.busTaskId || ''}`
         )
         .join(',');
@@ -8746,8 +8746,8 @@ export function bootUserscript(): void {
       for (const entry of pinnedEntries) {
         const dotColor = entry.status ? getStatusDotColor(entry.status.group) : '#71717a';
         const apText =
-          entry.liveTab && entry.liveTab.autopilotCount > 0
-            ? ` · 续${entry.liveTab.autopilotCount}`
+          entry.liveTab && entry.liveTab.goCount > 0
+            ? ` · 续${entry.liveTab.goCount}`
             : '';
         const isWarnStatus =
           entry.status &&
@@ -9086,7 +9086,7 @@ export function bootUserscript(): void {
 
         accTabs.forEach((t, tabIdx) => {
           const slotLabel = t.isCurrentTab ? '本页' : `T${tabIdx + 1}`;
-          const apText = t.autopilotCount > 0 ? ` · 续${t.autopilotCount}` : '';
+          const apText = t.goCount > 0 ? ` · 续${t.goCount}` : '';
           const dotColor = getStatusDotColor(t.status.group);
           const isSleeping = t.status.group === 'sleeping';
           const isRetainedClosed = t.status.group === 'retained_closed';
@@ -9203,7 +9203,7 @@ export function bootUserscript(): void {
             {
               title: `[账号 #${acc.index} · ${slotLabel}] ${t.status.label} | ${
                 t.title || '对话'
-              }${t.autopilotCount > 0 ? ` | 续跑 ${t.autopilotCount} 次` : ''}${actionHint}`,
+              }${t.goCount > 0 ? ` | 续跑 ${t.goCount} 次` : ''}${actionHint}`,
             }
           );
 
@@ -9796,19 +9796,19 @@ export function bootUserscript(): void {
     });
 
     const apRow = buildSwitchRow(
-      'autopilot',
+      'go',
       '自动续跑',
-      '点击切换当前 Tab 的 Autopilot 哨兵自动续跑'
+      '点击切换当前 Tab 的 /go 哨兵自动续跑'
     );
     apRow.rowBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (
-        autopilotEnabled &&
-        (autopilotStatus === 'limit_reached' || autopilotStatus === 'done')
+        goEnabled &&
+        (goStatus === 'limit_reached' || goStatus === 'done')
       ) {
-        resetAutopilotState('点击面板按钮解除熔断/重置');
+        resetGoState('点击面板按钮解除熔断/重置');
       } else {
-        setAutopilotEnabled(!autopilotEnabled);
+        setGoEnabled(!goEnabled);
       }
     });
 
@@ -10138,9 +10138,9 @@ export function bootUserscript(): void {
     toggleBtn = autoRow.rowBtn;
     toggleMetaEl = autoRow.metaEl;
     toggleSwitchEl = autoRow.swEl;
-    autopilotBtn = apRow.rowBtn;
-    autopilotMetaEl = apRow.metaEl;
-    autopilotSwitchEl = apRow.swEl;
+    goBtn = apRow.rowBtn;
+    goMetaEl = apRow.metaEl;
+    goSwitchEl = apRow.swEl;
     autoPresetBtn = presetRow.rowBtn;
     autoPresetMetaEl = presetRow.metaEl;
     autoPresetSwitchEl = presetRow.swEl;
@@ -10210,7 +10210,7 @@ export function bootUserscript(): void {
     updateSortBarUI();
     updateUsageUI(true);
     updateToggleUI();
-    updateAutopilotUI();
+    updateGoUI();
     updateAutoPresetUI();
     window.requestAnimationFrame(() => applyUIPosition(uiLayoutState.collapsed));
   }
@@ -10337,9 +10337,9 @@ export function bootUserscript(): void {
     log(`Agent Bus 接单成功：任务 ${envelope.taskId}（分配至当前账号 #${getAccountIndex()}）`);
     // 唤醒空白新对话接单时自动开启自动允许与自动续跑，确保任务全程无人值守完成
     if (!enabled) setEnabled(true);
-    if (!autopilotEnabled) setAutopilotEnabled(true);
+    if (!goEnabled) setGoEnabled(true);
     lastAgentBusSendAt = Date.now();
-    sendAutopilotContinueMessage(
+    sendGoContinueMessage(
       envelope.promptText,
       (ok, detail) => {
         if (ok) {
@@ -10354,7 +10354,7 @@ export function bootUserscript(): void {
           triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
         }
       },
-      { bypassAutopilotGuard: true, allowNewChatPage: true, singleSubmit: true },
+      { bypassGoGuard: true, allowNewChatPage: true, singleSubmit: true },
     );
   }
 
@@ -10785,16 +10785,16 @@ export function bootUserscript(): void {
 
   function resetPageRuntimeState(reason = '页面切换', nextPath = getCurrentPathname()) {
     clearAllPendingClicks(reason);
-    cancelPendingAutopilot(reason);
+    cancelPendingGo(reason);
     clearStuckWatch(reason);
     resetAutoPresetRouteState(nextPath);
-    autopilotCount = 0;
-    autopilotLastFp = '';
-    autopilotSameFpCount = 0;
-    autopilotStatus = 'idle';
-    autopilotReason = '';
+    goCount = 0;
+    goLastFp = '';
+    goSameFpCount = 0;
+    goStatus = 'idle';
+    goReason = '';
     manuallyResetDoneSentinelKey = '';
-    autopilotSendRetryCooldownUntil = 0;
+    goSendRetryCooldownUntil = 0;
     stuckComposerTextValue = '';
     stuckComposerTextFirstSeenAt = 0;
     lastObservedModelMsgSig = '';
@@ -10814,7 +10814,7 @@ export function bootUserscript(): void {
     persistTabState();
     upsertCurrentTabHeartbeat(false);
     updateToggleUI();
-    updateAutopilotUI();
+    updateGoUI();
     updateAutoPresetUI();
     updateCollapsedPillUI();
     updateUsageUI(true);
@@ -10836,11 +10836,11 @@ export function bootUserscript(): void {
     // 防御兜底：处于新对话或非对话页时，若仍残留已完成/异常显示状态则立即清空
     if (
       !isChatPage(nextPath) &&
-      (autopilotStatus !== 'idle' ||
+      (goStatus !== 'idle' ||
         refreshMode !== 'normal' ||
         pendingClicks.size > 0 ||
         pendingDialogClicks.size > 0 ||
-        pendingAutopilotTimer !== null)
+        pendingGoTimer !== null)
     ) {
       resetPageRuntimeState(
         isNewChatPage(nextPath) ? '新对话页面状态重置' : '非对话页面状态重置',
@@ -10940,7 +10940,7 @@ export function bootUserscript(): void {
         return;
       }
 
-      if (autopilotStatus === 'done') {
+      if (goStatus === 'done') {
         refreshMode = 'normal';
         refreshQueuedByGlobal = false;
       refreshDeferredByVerify = false;
@@ -11179,8 +11179,8 @@ export function bootUserscript(): void {
         enabled ? 'ON' : 'OFF'
       }，常规刷新: ${CONFIG.normalRefreshIntervalMs / 60000}m，全局跨 Tab 限流: 每 ${
         CONFIG.globalRefreshCooldownMs / 60000
-      }m 最多 1 个，Autopilot 续跑: ${
-        autopilotEnabled ? `ON (${autopilotCount}/${CONFIG.autopilotMaxContinues})` : 'OFF'
+      }m 最多 1 个，/go 续跑: ${
+        goEnabled ? `ON (${goCount}/${CONFIG.goMaxContinues})` : 'OFF'
       }）`
     );
   }
@@ -11252,10 +11252,10 @@ export function bootUserscript(): void {
       getCleanTabTitle,
       observeRoot,
       scanAndClick,
-      scanAutopilotSentinel,
+      scanGoSentinel,
       findLatestModelResponse,
       parseLastLineSentinel,
-      resetAutopilotState,
+      resetGoState,
       findBreakReminderDialog,
       ensureAutoPresetOnNewChat,
       findTaskModeToggleTarget,
@@ -11279,10 +11279,10 @@ export function bootUserscript(): void {
       getUsageState: () => ({ ...usageState }),
       getRuntimeState: () => ({
         enabled,
-        autopilotEnabled,
-        autopilotStatus,
-        autopilotReason,
-        autopilotCount,
+        goEnabled,
+        goStatus,
+        goReason,
+        goCount,
         refreshMode,
         lastObservedPathname,
         clickCount,
@@ -11297,10 +11297,10 @@ export function bootUserscript(): void {
       }),
       setRuntimeStateForTest: (patch = {}) => {
         if (typeof patch.enabled === 'boolean') enabled = patch.enabled;
-        if (typeof patch.autopilotEnabled === 'boolean') autopilotEnabled = patch.autopilotEnabled;
-        if (typeof patch.autopilotStatus === 'string') autopilotStatus = patch.autopilotStatus;
-        if (typeof patch.autopilotReason === 'string') autopilotReason = patch.autopilotReason;
-        if (typeof patch.autopilotCount === 'number') autopilotCount = patch.autopilotCount;
+        if (typeof patch.goEnabled === 'boolean') goEnabled = patch.goEnabled;
+        if (typeof patch.goStatus === 'string') goStatus = patch.goStatus;
+        if (typeof patch.goReason === 'string') goReason = patch.goReason;
+        if (typeof patch.goCount === 'number') goCount = patch.goCount;
         if (typeof patch.refreshMode === 'string') refreshMode = patch.refreshMode;
         if (typeof patch.lastObservedPathname === 'string') {
           lastObservedPathname = patch.lastObservedPathname;

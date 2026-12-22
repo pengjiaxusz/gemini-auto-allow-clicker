@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseLastLineSentinel } from '../src/core/sentinel';
 
-describe('Autopilot 哨兵解析（TypeScript 模块）', () => {
+describe('/go 哨兵解析（TypeScript 模块）', () => {
   it('正确解析中文与英文方头括号哨兵', () => {
     expect(parseLastLineSentinel('已完成所有修改\n【自动托管完成】')).toEqual({
       type: 'done',
@@ -28,10 +28,10 @@ describe('Autopilot 哨兵解析（TypeScript 模块）', () => {
       rawLine: '【已完成】',
       reason: '',
     });
-    expect(parseLastLineSentinel('All checks passed\n[AUTOPILOT DONE]')).toEqual({
+    expect(parseLastLineSentinel('All checks passed\n【自动托管完成：全部通过】')).toEqual({
       type: 'done',
-      rawLine: '[AUTOPILOT DONE]',
-      reason: '',
+      rawLine: '【自动托管完成：全部通过】',
+      reason: '全部通过',
     });
   });
 

@@ -268,7 +268,7 @@ test('场景 3：旧版空闲标签页收到新版广播后自动刷新并写入
   assert.equal(env.getReloadCount(), 1);
 });
 
-test('场景 4：页面存在未发送草稿或 Autopilot 正在续跑时，暂缓刷新避免打断', async () => {
+test('场景 4：页面存在未发送草稿或 /go 正在续跑时，暂缓刷新避免打断', async () => {
   const envDraft = loadScriptInSandbox({
     gmVersion: '2.27.3',
     composerText: '还没发出去的一段提示词',
@@ -284,7 +284,7 @@ test('场景 4：页面存在未发送草稿或 Autopilot 正在续跑时，暂�
   assert.equal(envDraft.api.getVersionSyncState().hasTimer, true);
 
   const envPending = loadScriptInSandbox({ gmVersion: '2.27.3' });
-  envPending.api.setRuntimeStateForTest({ autopilotStatus: 'pending' });
+  envPending.api.setRuntimeStateForTest({ goStatus: 'pending' });
   envPending.api.handleIncomingVersionAnnouncement({
     type: 'SCRIPT_VERSION_ANNOUNCE',
     version: '2.28.0',

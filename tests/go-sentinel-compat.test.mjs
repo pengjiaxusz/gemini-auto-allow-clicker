@@ -16,10 +16,10 @@ function extractBlock(startMarker, endMarker) {
   return source.slice(start, end);
 }
 
-const patternsCode = extractBlock('const SENTINEL_PATTERNS = {', 'const AUTOPILOT_OWN_TEXTS =');
+const patternsCode = extractBlock('const SENTINEL_PATTERNS = {', 'const GO_OWN_TEXTS =');
 const parserCode = extractBlock('function cleanSentinelCandidateLine(line) {', 'function findGeminiComposerInput() {');
 const markersMatch = source.match(/const markers = (\/[^;]+\/[a-z]*);/);
-assert.ok(markersMatch, 'Missing isAutopilotConversation markers regex');
+assert.ok(markersMatch, 'Missing isGoConversation markers regex');
 
 const sandbox = {};
 vm.runInNewContext(
@@ -61,20 +61,11 @@ test('英文仓方头括号哨兵解析正确', () => {
   assert.ok(CONVERSATION_MARKERS.test('【auto-finished】'));
 });
 
-test('旧版大写英文哨兵保持 100% 向下兼容', () => {
-  const legacyCont = parseLastLineSentinel('Legacy turn\nAUTOPILOT_CONTINUE:spec=99,wave=1');
-  assert.equal(legacyCont?.type, 'continue');
-  assert.equal(legacyCont?.fingerprint, 'spec=99,wave=1');
-
-  const legacyDone = parseLastLineSentinel('Legacy finish\nAUTOPILOT_DONE');
-  assert.equal(legacyDone?.type, 'done');
-
-  const legacyHuman = parseLastLineSentinel('AUTOPILOT_BLOCKED_HUMAN:need check');
-  assert.equal(legacyHuman?.type, 'human_override');
-  assert.equal(legacyHuman?.reason, 'need check');
-
-  assert.ok(CONVERSATION_MARKERS.test('AUTOPILOT_CONTINUE:wave=1'));
-  assert.ok(CONVERSATION_MARKERS.test('AUTOPILOT_DONE'));
+test('/go 命令标记可识别，旧版大写英文哨兵不再触发', () => {
+  assert.ok(CONVERSATION_MARKERS.test('/go'));
+  assert.ok(CONVERSATION_MARKERS.test('/go 请帮我推进'));
+  assert.equal(CONVERSATION_MARKERS.test('【自动续跑：wave=1】'), true);
+  assert.equal(parseLastLineSentinel('Legacy finish\n【auto-finished】')?.type, 'done');
 });
 
 test('完工哨兵容忍空格、冒号说明与半角方括号变体', () => {
@@ -82,5 +73,4 @@ test('完工哨兵容忍空格、冒号说明与半角方括号变体', () => {
   assert.equal(parseLastLineSentinel('【自动托管完成：全部已合入】')?.type, 'done');
   assert.equal(parseLastLineSentinel('[自动托管完成]')?.type, 'done');
   assert.equal(parseLastLineSentinel('【auto-finished: all merged】')?.type, 'done');
-  assert.equal(parseLastLineSentinel('AUTOPILOT_DONE: all merged')?.type, 'done');
 });

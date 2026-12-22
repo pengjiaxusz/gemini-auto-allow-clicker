@@ -1,17 +1,13 @@
 import type { SentinelParseResult } from '../types/domain';
 
-// Autopilot 哨兵解析与回合状态识别模块
+// /go 哨兵解析与回合状态识别模块
 
 export const SENTINEL_PATTERNS = {
   continue: [
     /^[\[【]\s*自动托管继续(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/,
-    /^[\[【]\s*AUTOPILOT\s+CONTINUE(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/i,
-    /^AUTOPILOT_CONTINUE(?:\s*[:：-]\s*(.+))?$/i,
   ],
   done: [
     /^[\[【]\s*自动托管完成(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/,
-    /^[\[【]\s*AUTOPILOT\s+DONE(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/i,
-    /^AUTOPILOT_DONE(?:\s*[:：-]\s*(.+))?$/i,
   ],
   turnDone: [
     /^[\[【]\s*已完成(?:[：:]\s*([^\r\n\]】]+))?\s*[\]】]$/,

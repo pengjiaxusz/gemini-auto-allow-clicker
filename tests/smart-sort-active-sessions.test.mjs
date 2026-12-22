@@ -155,7 +155,7 @@ function makeRunningTab(tabId, now, overrides = {}) {
     isChat: true,
     isNewChat: false,
     enabled: true,
-    autopilotStatus: 'idle',
+    goStatus: 'idle',
     refreshMode: 'normal',
     generating: true,
     ...overrides,
@@ -172,7 +172,7 @@ test('场景 1：仅统计进行中会话（running/stuck），严格排除已�
     tabs: {
       t_run: makeRunningTab('t_run', now),
       t_stuck: makeRunningTab('t_stuck', now, { generating: false, refreshMode: 'stuck_watch' }),
-      t_done: makeRunningTab('t_done', now, { autopilotStatus: 'done', generating: false }),
+      t_done: makeRunningTab('t_done', now, { goStatus: 'done', generating: false }),
       t_paused: makeRunningTab('t_paused', now, { enabled: false, generating: false }),
       t_new: makeRunningTab('t_new', now, { path: '/u/0/app', isChat: false, isNewChat: true }),
       t_sleep: makeRunningTab('t_sleep', now, { sleeping: true, frozenAt: now - 10000 }),
@@ -223,7 +223,7 @@ test('场景 3：重置时间较长时，0 进行中会话靠前，会话越多�
     resetInMin: 240,
     now,
     tabs: {
-      done1: makeRunningTab('done1', now, { autopilotStatus: 'done', generating: false }),
+      done1: makeRunningTab('done1', now, { goStatus: 'done', generating: false }),
       pause1: makeRunningTab('pause1', now, { enabled: false, generating: false }),
     },
   });

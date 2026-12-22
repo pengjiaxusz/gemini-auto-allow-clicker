@@ -16,12 +16,12 @@ function extractBlock(startMarker, endMarker) {
   return source.slice(start, end);
 }
 
-const patternsCode = extractBlock('const SENTINEL_PATTERNS = {', 'const AUTOPILOT_OWN_TEXTS =');
+const patternsCode = extractBlock('const SENTINEL_PATTERNS = {', 'const GO_OWN_TEXTS =');
 const parserCode = extractBlock('function cleanSentinelCandidateLine(line) {', 'function findGeminiComposerInput() {');
 const statusCode = extractBlock('function getLastKnownConversationStatus(tab) {', 'function getActiveTabsForAccount(');
 const dotColorCode = extractBlock('function getStatusDotColor(group) {', 'function createQuietSwitch(');
 const markersMatch = source.match(/const markers = (\/[^;]+\/[a-z]*);/);
-assert.ok(markersMatch, 'Missing isAutopilotConversation markers regex');
+assert.ok(markersMatch, 'Missing isGoConversation markers regex');
 
 const sandbox = {
   isNewChatPage: (p) => p === '/app',
@@ -50,7 +50,7 @@ const {
   CONVERSATION_MARKERS,
 } = sandbox.exports;
 
-test('显式待人工、已完成与等待子任务哨兵支持中英文且不会误判为 autopilot 对话', () => {
+test('显式待人工、已完成与等待子任务哨兵支持中英文且不会误判为 go 对话', () => {
   const zhBare = parseLastLineSentinel('已完成方案梳理\n【待人工】');
   assert.equal(zhBare?.type, 'needs_user');
   assert.equal(zhBare?.heuristic, false);
@@ -107,9 +107,9 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
   const needsUserTab = {
     isChat: true,
     enabled: true,
-    autopilotEnabled: true,
-    autopilotStatus: 'needs_user',
-    autopilotReason: 'wayfinder 路线待选择',
+    goEnabled: true,
+    goStatus: 'needs_user',
+    goReason: 'wayfinder 路线待选择',
     path: '/app/abc123',
   };
   const needsUserCls = classifyTabRecord(needsUserTab);
@@ -121,9 +121,9 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
   const turnDoneTab = {
     isChat: true,
     enabled: true,
-    autopilotEnabled: false,
-    autopilotStatus: 'turn_done',
-    autopilotReason: '已收尾',
+    goEnabled: false,
+    goStatus: 'turn_done',
+    goReason: '已收尾',
     path: '/app/done123',
   };
   const turnDoneCls = classifyTabRecord(turnDoneTab);
@@ -135,9 +135,9 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
   const waitingTab = {
     isChat: true,
     enabled: true,
-    autopilotEnabled: false,
-    autopilotStatus: 'waiting_subagent',
-    autopilotReason: '子进程运行中',
+    goEnabled: false,
+    goStatus: 'waiting_subagent',
+    goReason: '子进程运行中',
     path: '/app/sub123',
   };
   const waitingCls = classifyTabRecord(waitingTab);
@@ -149,8 +149,8 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
   const stoppedTab = {
     isChat: true,
     enabled: true,
-    autopilotEnabled: false,
-    autopilotStatus: 'turn_stopped',
+    goEnabled: false,
+    goStatus: 'turn_stopped',
     path: '/app/stop123',
   };
   const stoppedCls = classifyTabRecord(stoppedTab);
@@ -171,9 +171,9 @@ test('classifyTabRecord 与圆点配色正确区分 needs_user、turn_done、wai
 });
 
 test('自动续跑稳定性与发送延迟已收紧', () => {
-  const stableMatch = source.match(/autopilotSentinelStableMs:\s*(\d+)/);
-  const minMatch = source.match(/autopilotSendDelayMinMs:\s*(\d+)/);
-  const maxMatch = source.match(/autopilotSendDelayMaxMs:\s*(\d+)/);
+  const stableMatch = source.match(/goSentinelStableMs:\s*(\d+)/);
+  const minMatch = source.match(/goSendDelayMinMs:\s*(\d+)/);
+  const maxMatch = source.match(/goSendDelayMaxMs:\s*(\d+)/);
   assert.ok(stableMatch && Number(stableMatch[1]) <= 1500);
   assert.ok(minMatch && Number(minMatch[1]) <= 4000);
   assert.ok(maxMatch && Number(maxMatch[1]) <= 8000);

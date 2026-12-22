@@ -1,6 +1,6 @@
 // 核心业务领域类型定义
 
-export type AutopilotStatus =
+export type GoStatus =
   | 'idle'
   | 'armed'
   | 'done'
@@ -62,8 +62,8 @@ export interface TabSnapshot {
   enabled?: boolean;
   isGenerating?: boolean;
   refreshMode?: string;
-  autopilotStatus?: AutopilotStatus | string;
-  autopilotReason?: string;
+  goStatus?: GoStatus | string;
+  goReason?: string;
   sleeping?: boolean;
   closing?: boolean;
   retainedClosed?: boolean;
