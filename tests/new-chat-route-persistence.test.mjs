@@ -272,7 +272,7 @@ test('场景 1：/app 结尾路径视为新对话页面，不启用自动允许/
 
   const status = api.classifyTabRecord({
     ...snap,
-    autopilotStatus: 'done',
+    goStatus: 'done',
   });
   assert.equal(status.group, 'paused');
   assert.equal(status.shortLabel, '新对话');
@@ -288,45 +288,45 @@ test('场景 2：从已完成对话切换到新对话页、不相干页面或其
 
   api.setRuntimeStateForTest({
     enabled: true,
-    autopilotEnabled: true,
-    autopilotStatus: 'done',
-    autopilotReason: '任务全部完成（已自动停止刷新）',
-    autopilotCount: 6,
+    goEnabled: true,
+    goStatus: 'done',
+    goReason: '任务全部完成（已自动停止刷新）',
+    goCount: 6,
     refreshMode: 'stuck_watch',
   });
-  assert.equal(api.getRuntimeState().autopilotStatus, 'done');
+  assert.equal(api.getRuntimeState().goStatus, 'done');
 
   // 1) 切换到 /u/7/app 新对话页
   locationObj.pathname = '/u/7/app';
   const changed1 = api.handleRouteChange('pushState');
   assert.equal(changed1, true);
   const stateAfterNewChat = api.getRuntimeState();
-  assert.equal(stateAfterNewChat.autopilotStatus, 'idle');
-  assert.equal(stateAfterNewChat.autopilotCount, 0);
+  assert.equal(stateAfterNewChat.goStatus, 'idle');
+  assert.equal(stateAfterNewChat.goCount, 0);
   assert.equal(stateAfterNewChat.refreshMode, 'normal');
   assert.equal(stateAfterNewChat.enabled, true, '不应重置用户的总开关偏好');
-  assert.equal(stateAfterNewChat.autopilotEnabled, true, '不应重置用户的自动续跑偏好');
+  assert.equal(stateAfterNewChat.goEnabled, true, '不应重置用户的自动续跑偏好');
 
   const reg1 = api.readAccountRegistry();
   const curTab1 = reg1.accounts['7']?.tabs?.[api.getTabId()];
   assert.ok(curTab1, '存活的新对话页应保留当前 Tab 快照并在面板显示');
-  assert.equal(curTab1.autopilotStatus, 'idle');
+  assert.equal(curTab1.goStatus, 'idle');
   assert.equal(api.classifyTabRecord(curTab1).shortLabel, '新对话');
 
   // 2) 发送消息进入新会话 /u/7/app/conv-2 并再次进入 done 后，切换到不相干页面 /u/7/usage
   locationObj.pathname = '/u/7/app/conv-2';
   api.handleRouteChange('pushState');
   api.setRuntimeStateForTest({
-    autopilotStatus: 'done',
-    autopilotCount: 3,
+    goStatus: 'done',
+    goCount: 3,
   });
-  assert.equal(api.getRuntimeState().autopilotStatus, 'done');
+  assert.equal(api.getRuntimeState().goStatus, 'done');
 
   locationObj.pathname = '/u/7/usage';
   const changed2 = api.handleRouteChange('pushState');
   assert.equal(changed2, true);
-  assert.equal(api.getRuntimeState().autopilotStatus, 'idle');
-  assert.equal(api.getRuntimeState().autopilotCount, 0);
+  assert.equal(api.getRuntimeState().goStatus, 'idle');
+  assert.equal(api.getRuntimeState().goCount, 0);
 
   const reg2 = api.readAccountRegistry();
   const curTab2 = reg2.accounts['7']?.tabs?.[api.getTabId()];
@@ -336,11 +336,11 @@ test('场景 2：从已完成对话切换到新对话页、不相干页面或其
   // 3) 从会话 conv-3（已完成）直接切到会话 conv-4，也必须重置已完成状态
   locationObj.pathname = '/u/7/app/conv-3';
   api.handleRouteChange('pushState');
-  api.setRuntimeStateForTest({ autopilotStatus: 'done', autopilotCount: 4 });
+  api.setRuntimeStateForTest({ goStatus: 'done', goCount: 4 });
   locationObj.pathname = '/u/7/app/conv-4';
   api.handleRouteChange('pushState');
-  assert.equal(api.getRuntimeState().autopilotStatus, 'idle');
-  assert.equal(api.getRuntimeState().autopilotCount, 0);
+  assert.equal(api.getRuntimeState().goStatus, 'idle');
+  assert.equal(api.getRuntimeState().goCount, 0);
 });
 
 test('场景 3：带 window.name 历史 done 状态整页跳转到 /u/7/app 时，初始化即重置为 idle', () => {
@@ -348,12 +348,12 @@ test('场景 3：带 window.name 历史 done 状态整页跳转到 /u/7/app 时�
     JSON.stringify({
       enabled: true,
       handledFingerprints: [],
-      autopilotEnabled: true,
-      autopilotCount: 9,
-      autopilotLastFp: 'step-9',
-      autopilotSameFpCount: 0,
-      autopilotStatus: 'done',
-      autopilotReason: '任务全部完成',
+      goEnabled: true,
+      goCount: 9,
+      goLastFp: 'step-9',
+      goSameFpCount: 0,
+      goStatus: 'done',
+      goReason: '任务全部完成',
       handledSentinelKeys: [],
       lastPath: '/u/7/app/conv-old',
     })
@@ -365,8 +365,8 @@ test('场景 3：带 window.name 历史 done 状态整页跳转到 /u/7/app 时�
   });
 
   const state = env.api.getRuntimeState();
-  assert.equal(state.autopilotStatus, 'idle');
-  assert.equal(state.autopilotCount, 0);
+  assert.equal(state.goStatus, 'idle');
+  assert.equal(state.goCount, 0);
   assert.equal(state.enabled, true);
 });
 
@@ -405,9 +405,9 @@ test('场景 4：浏览器重启后通过 GM 持久化存储恢复多账号余�
             url: 'https://gemini.google.com/u/0/app/conv-alpha',
             isChat: true,
             enabled: true,
-            autopilotEnabled: true,
-            autopilotStatus: 'done',
-            autopilotCount: 3,
+            goEnabled: true,
+            goStatus: 'done',
+            goCount: 3,
             refreshMode: 'normal',
             retainedClosed: true,
             retainedClosedAt: t0,
@@ -436,9 +436,9 @@ test('场景 4：浏览器重启后通过 GM 持久化存储恢复多账号余�
             url: 'https://gemini.google.com/u/7/app/conv-beta',
             isChat: true,
             enabled: true,
-            autopilotEnabled: true,
-            autopilotStatus: 'idle',
-            autopilotCount: 1,
+            goEnabled: true,
+            goStatus: 'idle',
+            goCount: 1,
             refreshMode: 'quota_wait',
             quotaResetLabel: '14:30',
             sleeping: true,

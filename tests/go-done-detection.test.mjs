@@ -1,4 +1,4 @@
-// Autopilot 已完成状态识别、思考过程与隐藏节点隔离及切页恢复回归测试
+// /go 已完成状态识别、思考过程与隐藏节点隔离及切页恢复回归测试
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -332,9 +332,9 @@ function createSandbox(options = {}) {
 
 // 辅助：连续两次扫描以跨过 2.5s 文本稳定窗口
 function scanUntilStable(sb) {
-  sb.api.scanAutopilotSentinel();
+  sb.api.scanGoSentinel();
   sb.advanceTime(3000);
-  sb.api.scanAutopilotSentinel();
+  sb.api.scanGoSentinel();
 }
 
 test('含思考过程、代码块与隐藏 markdown 干扰时仍能识别 【自动托管完成】 并变为 done 蓝点状态', () => {
@@ -387,7 +387,7 @@ test('含思考过程、代码块与隐藏 markdown 干扰时仍能识别 【自
   scanUntilStable(sb);
 
   const state = sb.api.getRuntimeState();
-  assert.equal(state.autopilotStatus, 'done', '应识别为 done 已完成状态');
+  assert.equal(state.goStatus, 'done', '应识别为 done 已完成状态');
   const snap = sb.api.buildCurrentTabSnapshot();
   assert.equal(sb.api.classifyTabRecord(snap).group, 'done', '左侧状态分类应为 done（蓝色圆点）');
 });
@@ -408,19 +408,19 @@ test('切页再切回已完工对话时不会被历史 handledSentinelKeySet 拦
 
   // 首次识别进入 done 并写入 handledSentinelKeySet
   scanUntilStable(sb);
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'done');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'done');
 
-  // 模拟在同标签页切去另一个对话再切回来（resetPageRuntimeState 会将 autopilotStatus 归零为 idle）
+  // 模拟在同标签页切去另一个对话再切回来（resetPageRuntimeState 会将 goStatus 归零为 idle）
   sb.api.resetPageRuntimeState('切到其他对话', '/u/2/app/conv-other');
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'idle');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'idle');
 
   sb.locationObj.pathname = '/u/2/app/conv-preview-opt';
   sb.api.resetPageRuntimeState('切回原对话', '/u/2/app/conv-preview-opt');
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'idle');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'idle');
 
   // 切回后再次扫描，虽然 sentinelKey 仍在 handledSentinelKeySet 中，done 必须重新生效
   scanUntilStable(sb);
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'done', '切回已完工对话后应重新恢复为 done');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'done', '切回已完工对话后应重新恢复为 done');
 });
 
 test('单条 model-response 内拆分多个可见 message-content 分段时应完整聚合并识别末行完成哨兵', () => {
@@ -441,7 +441,7 @@ test('单条 model-response 内拆分多个可见 message-content 分段时应�
   assert.match(latest.text, /【自动托管完成】$/);
 
   scanUntilStable(sb);
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'done');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'done');
 });
 
 test('用户手动重置已完工对话后当前回复暂不重入 done，出现新回复后恢复检测', () => {
@@ -459,13 +459,13 @@ test('用户手动重置已完工对话后当前回复暂不重入 done，出现
   sb.rootBody.appendChild(turn);
 
   scanUntilStable(sb);
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'done');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'done');
 
   // 手动重置后保持 idle，避免立刻跳回 done
-  sb.api.resetAutopilotState('用户手动重置');
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'idle');
+  sb.api.resetGoState('用户手动重置');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'idle');
   scanUntilStable(sb);
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'idle');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'idle');
 
   // 出现新一轮已完成回复后，应自动解除手动屏蔽并重新进入 done
   const turn2 = new MockElement('model-response');
@@ -480,7 +480,7 @@ test('用户手动重置已完工对话后当前回复暂不重入 done，出现
   sb.rootBody.appendChild(turn2);
 
   scanUntilStable(sb);
-  assert.equal(sb.api.getRuntimeState().autopilotStatus, 'done');
+  assert.equal(sb.api.getRuntimeState().goStatus, 'done');
 });
 
 test('新版 section[data-test-id="model-response"] 无 message-content 结构下仍能识别 【自动托管完成】', () => {
@@ -510,7 +510,7 @@ test('新版 section[data-test-id="model-response"] 无 message-content 结构�
   scanUntilStable(sb);
 
   const state = sb.api.getRuntimeState();
-  assert.equal(state.autopilotStatus, 'done', '应识别为 done 已完成状态');
+  assert.equal(state.goStatus, 'done', '应识别为 done 已完成状态');
   const snap = sb.api.buildCurrentTabSnapshot();
   assert.equal(sb.api.classifyTabRecord(snap).group, 'done', '左侧状态分类应为 done（蓝色圆点）');
 });

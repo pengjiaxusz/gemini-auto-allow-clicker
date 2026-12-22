@@ -278,27 +278,27 @@ test('getStatusViewCategoryKey 正确区分未开始、进行中、已完成、�
     '模型生成中应归类为进行中（running）'
   );
   assert.equal(
-    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, autopilotStatus: 'done' }),
+    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, goStatus: 'done' }),
     'done',
     '已完成对话应归类为已完成（done）'
   );
   assert.equal(
-    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, autopilotStatus: 'turn_done' }),
+    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, goStatus: 'turn_done' }),
     'done',
     '本轮已完成应归类为已完成（done）'
   );
   assert.equal(
-    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, autopilotStatus: 'needs_user' }),
+    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, goStatus: 'needs_user' }),
     'needs_user',
     '等待人工介入应归类为待你处理（needs_user）'
   );
   assert.equal(
-    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, autopilotStatus: 'waiting_subagent' }),
+    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, goStatus: 'waiting_subagent' }),
     'waiting_subagent',
     '等待子任务应归类为等子任务（waiting_subagent）'
   );
   assert.equal(
-    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, autopilotStatus: 'turn_stopped' }),
+    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, goStatus: 'turn_stopped' }),
     'turn_stopped',
     '未附哨兵停下应归类为本轮结束（turn_stopped）'
   );
@@ -313,7 +313,7 @@ test('getStatusViewCategoryKey 正确区分未开始、进行中、已完成、�
     '限额等待应归类为异常阻塞（alert）'
   );
   assert.equal(
-    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, autopilotStatus: 'limit_reached' }),
+    api.getStatusViewCategoryKey({ isChat: true, path: '/u/0/app/abc', enabled: true, goStatus: 'limit_reached' }),
     'alert',
     '续跑达上限应归类为异常阻塞（alert）'
   );
@@ -338,8 +338,8 @@ test('groupTabsByStatusCategory 与 summarizeAllTabs 按优先级准确分桶与
       prefix: '/u/0',
       tabs: {
         t_new: { tabId: 't_new', title: '新任务', path: '/u/0/app', isNewChat: true, isChat: true, enabled: true, lastSeen: now },
-        t_done: { tabId: 't_done', title: '已完成任务', path: '/u/0/app/c1', isChat: true, enabled: true, autopilotStatus: 'done', lastSeen: now },
-        t_wait: { tabId: 't_wait', title: '子任务进行中', path: '/u/0/app/c2', isChat: true, enabled: true, autopilotStatus: 'waiting_subagent', lastSeen: now },
+        t_done: { tabId: 't_done', title: '已完成任务', path: '/u/0/app/c1', isChat: true, enabled: true, goStatus: 'done', lastSeen: now },
+        t_wait: { tabId: 't_wait', title: '子任务进行中', path: '/u/0/app/c2', isChat: true, enabled: true, goStatus: 'waiting_subagent', lastSeen: now },
       },
     },
     {
@@ -347,8 +347,8 @@ test('groupTabsByStatusCategory 与 summarizeAllTabs 按优先级准确分桶与
       prefix: '/u/1',
       tabs: {
         t_run: { tabId: 't_run', title: '正在生成', path: '/u/1/app/c3', isChat: true, enabled: true, generating: true, lastSeen: now },
-        t_need: { tabId: 't_need', title: '需要确认', path: '/u/1/app/c4', isChat: true, enabled: true, autopilotStatus: 'needs_user', lastSeen: now },
-        t_stop: { tabId: 't_stop', title: '停下未附哨兵', path: '/u/1/app/c5', isChat: true, enabled: true, autopilotStatus: 'turn_stopped', lastSeen: now },
+        t_need: { tabId: 't_need', title: '需要确认', path: '/u/1/app/c4', isChat: true, enabled: true, goStatus: 'needs_user', lastSeen: now },
+        t_stop: { tabId: 't_stop', title: '停下未附哨兵', path: '/u/1/app/c5', isChat: true, enabled: true, goStatus: 'turn_stopped', lastSeen: now },
       },
     },
   ];
@@ -380,7 +380,7 @@ test('面板视图 Tab 切换、状态胶囊筛选与持久化双写正常工作
         prefix: '/u/0',
         updatedAt: now,
         tabs: {
-          t1: { tabId: 't1', title: '已完成会话', path: '/u/0/app/c1', isChat: true, enabled: true, autopilotStatus: 'done', lastSeen: now },
+          t1: { tabId: 't1', title: '已完成会话', path: '/u/0/app/c1', isChat: true, enabled: true, goStatus: 'done', lastSeen: now },
           t2: { tabId: 't2', title: '未开始新对话', path: '/u/0/app', isNewChat: true, isChat: true, enabled: true, lastSeen: now },
           t3: { tabId: 't3', title: '进行中会话', path: '/u/0/app/c3', isChat: true, enabled: true, generating: true, lastSeen: now },
         },

@@ -261,9 +261,9 @@ function buildTabRecord(tabId, now, overrides = {}) {
     url: `https://gemini.google.com/u/0/app/${tabId}`,
     isChat: true,
     enabled: true,
-    autopilotEnabled: false,
-    autopilotStatus: 'idle',
-    autopilotCount: 0,
+    goEnabled: false,
+    goStatus: 'idle',
+    goCount: 0,
     refreshMode: 'normal',
     generating: false,
     pendingAllow: false,
@@ -744,7 +744,7 @@ test('场景 3B：summarizeAllTabs 不将 retained_closed 计入活跃总数 tot
   const accounts = [
     buildAccountRecord(0, t0, {
       't-run': buildTabRecord('t-run', t0),
-      't-done': buildTabRecord('t-done', t0, { autopilotStatus: 'done' }),
+      't-done': buildTabRecord('t-done', t0, { goStatus: 'done' }),
       't-sleep-1': buildTabRecord('t-sleep-1', t0, { sleeping: true, sleepingAt: t0 }),
     }),
     buildAccountRecord(1, t0, {

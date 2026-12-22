@@ -50,7 +50,7 @@ export interface RegistryTabLike {
   generating?: boolean;
   isGenerating?: boolean;
   refreshMode?: string;
-  autopilotStatus?: string;
+  goStatus?: string;
   sleeping?: boolean;
   closing?: boolean;
   retainedClosed?: boolean;
@@ -243,7 +243,7 @@ export function isTabAvailableForBusDispatch(
   const isGen = typeof tab.generating === 'boolean' ? tab.generating : tab.isGenerating;
   if (isGen) return false;
   if (tab.refreshMode === 'quota_wait' || tab.refreshMode === 'google_verify') return false;
-  if (tab.autopilotStatus === 'waiting_subagent' || tab.autopilotStatus === 'armed') return false;
+  if (tab.goStatus === 'waiting_subagent' || tab.goStatus === 'armed') return false;
   const heartbeatAt = Number(tab.lastHeartbeatAt ?? tab.updatedAt) || 0;
   if (heartbeatAt > 0 && now - heartbeatAt > staleMs) return false;
   return true;
