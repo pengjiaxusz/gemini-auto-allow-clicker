@@ -4384,6 +4384,10 @@ export function bootUserscript(): void {
         writeMethod = setComposerText(inputEl, textToSend);
       }
 
+      const singleSubmit = Boolean(sendOpts?.singleSubmit);
+      const maxVerifyChecks = singleSubmit ? 20 : CONFIG.autopilotSendVerifyChecks;
+      const verifyIntervalMs = singleSubmit ? 500 : CONFIG.autopilotSendVerifyIntervalMs;
+
       const verifyAfterTrigger = (triggerDesc) => {
         let verifyCheck = 0;
         const checkSent = () => {
@@ -4398,8 +4402,17 @@ export function bootUserscript(): void {
             return;
           }
 
-          if (verifyCheck < CONFIG.autopilotSendVerifyChecks) {
-            window.setTimeout(checkSent, CONFIG.autopilotSendVerifyIntervalMs);
+          if (verifyCheck < maxVerifyChecks) {
+            window.setTimeout(checkSent, verifyIntervalMs);
+            return;
+          }
+
+          // 单次提交模式（Agent Bus 派单）禁止二次重写与重复点击发送，避免同一任务连发两次卡死对话
+          if (singleSubmit) {
+            log(
+              `Agent Bus 单次提交等待 ${Math.round((maxVerifyChecks * verifyIntervalMs) / 1000)}s 后暂未检测到回执态，禁止重复发送`
+            );
+            finish(false, 'send_not_verified');
             return;
           }
 
@@ -4418,7 +4431,7 @@ export function bootUserscript(): void {
           }
         };
 
-        window.setTimeout(checkSent, CONFIG.autopilotSendVerifyIntervalMs);
+        window.setTimeout(checkSent, verifyIntervalMs);
       };
 
       const tryClickSend = () => {
@@ -4431,8 +4444,8 @@ export function bootUserscript(): void {
         const sendBtn = findGeminiSendButton(inputEl);
         if (sendBtn) {
           dispatchRobustClick(sendBtn);
-          // 最后一轮若点击按钮后仍卡住，同时补一次 Enter 兜底
-          if (round === CONFIG.autopilotSendMaxRounds) {
+          // 最后一轮若点击按钮后仍卡住，同时补一次 Enter 兜底（单次提交模式禁止二次触发）
+          if (!singleSubmit && round === CONFIG.autopilotSendMaxRounds) {
             window.setTimeout(() => {
               if (!checkSendConfirmed(inputEl)) {
                 dispatchEnterToSubmit(inputEl);
@@ -4499,6 +4512,7 @@ export function bootUserscript(): void {
     if (
       autopilotSendInFlight ||
       pendingAutopilotTimer !== null ||
+      now - lastAgentBusSendAt < 30000 ||
       now < autopilotSendRetryCooldownUntil ||
       autopilotStatus === 'done' ||
       autopilotStatus === 'limit_reached'
@@ -10063,6 +10077,7 @@ export function bootUserscript(): void {
   // ===== Agent Bus 本地调度网关（Leader 轮询 + 跨 Tab 派单 + 额度同步 + 故障转移） =====
   let activeAgentBusTask = null;
   let lastHandledBusDispatchId = '';
+  let lastAgentBusSendAt = 0;
   let agentBusPollInFlight = false;
   let agentBusLastQuotaSyncAt = 0;
   let agentBusLastQuotaFingerprint = '';
@@ -10178,6 +10193,7 @@ export function bootUserscript(): void {
     // 唤醒空白新对话接单时自动开启自动允许与自动续跑，确保任务全程无人值守完成
     if (!enabled) setEnabled(true);
     if (!autopilotEnabled) setAutopilotEnabled(true);
+    lastAgentBusSendAt = Date.now();
     sendAutopilotContinueMessage(
       envelope.promptText,
       (ok, detail) => {
@@ -10193,7 +10209,7 @@ export function bootUserscript(): void {
           triggerAgentBusFailoverIfActive(`send_failed:${detail}`);
         }
       },
-      { bypassAutopilotGuard: true, allowNewChatPage: true },
+      { bypassAutopilotGuard: true, allowNewChatPage: true, singleSubmit: true },
     );
   }
 
