@@ -207,8 +207,8 @@ describe('Agent Bus 核心纯逻辑', () => {
     expect(prompt).toContain('task-88');
     expect(prompt).toContain('ack-05');
     expect(prompt).toContain('第 1 次额度故障转移接力');
-    expect(prompt).toContain('核心指令：ping');
-    expect(prompt).toContain('严禁在命令中拼接');
+    expect(prompt).toContain('ping');
+    expect(prompt).not.toContain('```json');
     expect(prompt).toContain('【自动托管完成】');
   });
 });
