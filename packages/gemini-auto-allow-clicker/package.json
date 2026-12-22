@@ -1,6 +1,6 @@
 {
   "name": "@pengj/gemini-auto-allow-clicker",
-  "version": "3.5.6",
+  "version": "3.5.7",
   "private": true,
   "type": "module",
   "scripts": {
