@@ -6280,7 +6280,7 @@ export function bootUserscript(): void {
     return evaluateWeeklyPacingCore(accData, CONFIG, now);
   }
 
-  // 使用 Preact 组件渲染周额度分段节奏进度条（含最前端必浪费红区与调亮的超跑安全线）
+  // 使用 Preact 组件渲染周额度分段节奏进度条（含尾部必浪费红区与调亮的超跑安全线）
   function buildWeeklyPacingBar(pacing) {
     return mountWeeklyPacingBarElement(pacing, CONFIG.weeklyPaceBarHeightPx, UI_ATTR);
   }

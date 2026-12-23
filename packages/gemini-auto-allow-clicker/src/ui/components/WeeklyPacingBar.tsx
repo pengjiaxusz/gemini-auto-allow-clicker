@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import type { WeeklyPacingResult } from '../../core/pacing';
 
-// Preact 周额度分段节奏进度条组件：支持最前端必浪费红区、调亮安全超跑线、欠用斜纹与超支缺口
+// Preact 周额度分段节奏进度条组件：支持尾部必浪费红区、调亮安全超跑线、欠用斜纹与超支缺口
 
 export interface WeeklyPacingBarProps {
   pacing: WeeklyPacingResult;
@@ -60,16 +60,16 @@ export function WeeklyPacingBar({ pacing, barHeightPx, uiAttr }: WeeklyPacingBar
           }}
         />
 
-        {/* 最前端必浪费红区：按 5h 限额在周重置前绝对跑不完的剩余额度 */}
-        {pacing.unburnableWastePct > 0.3 ? (
+        {/* 尾部必浪费红区：按 5h 限额在周重置前绝对跑不完的剩余额度（位于剩余条最右端） */}
+        {pacing.unburnableWasteWidthPct > 0.3 ? (
           <div
             data-pace-part="unburnable-waste"
             style={{
               position: 'absolute',
               top: '0',
               bottom: '0',
-              left: '0%',
-              width: `${pacing.unburnableWastePct.toFixed(2)}%`,
+              left: `${pacing.unburnableWasteStartPct.toFixed(2)}%`,
+              width: `${pacing.unburnableWasteWidthPct.toFixed(2)}%`,
               background: 'linear-gradient(90deg, rgba(220, 38, 38, 0.92), rgba(239, 68, 68, 0.84))',
             }}
           />
