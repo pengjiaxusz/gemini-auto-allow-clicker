@@ -42,6 +42,8 @@ export interface WeeklyPacingResult {
   overDeficitWidthPct: number;
   maxBurnablePct: number;
   unburnableWastePct: number;
+  unburnableWasteStartPct: number;
+  unburnableWasteWidthPct: number;
 }
 
 const DEFAULT_FIVE_HOUR_CYCLE_MS = 5 * 60 * 60 * 1000;
@@ -112,6 +114,8 @@ export function evaluateWeeklyPacingCore(
     overDeficitWidthPct: 0,
     maxBurnablePct: 100,
     unburnableWastePct: 0,
+    unburnableWasteStartPct: 0,
+    unburnableWasteWidthPct: 0,
   };
 
   if (typeof usedPct !== 'number' || Number.isNaN(usedPct) || !resetUtc) {
@@ -176,7 +180,7 @@ export function evaluateWeeklyPacingCore(
         : '欠用·可优先跑';
     advice =
       unburnableWastePct >= 1
-        ? `按 5h 速率上限在周重置前最多可跑 ${maxBurnablePct.toFixed(1)}%，最前端 ${unburnableWastePct.toFixed(1)}% 已无法跑完`
+        ? `按 5h 速率上限在周重置前最多可跑 ${maxBurnablePct.toFixed(1)}%，末尾 ${unburnableWastePct.toFixed(1)}% 已无法跑完`
         : `剩余比时间基准多 ${lagAbs.toFixed(1)}%（约 ${(lagAbs / dayPct).toFixed(2)} 天），建议优先分配任务防浪费`;
   } else if (deltaPct <= safeBandPct) {
     zone = 'safe';
@@ -191,16 +195,21 @@ export function evaluateWeeklyPacingCore(
   }
 
   // 剩余量进度条分段几何（0% 在左，100% 在右）：
-  // [0, unburnableWastePct] 为最前端必浪费红区，其余可跑基段与欠用/超支区均不重叠
+  // [0, baseFillEndPct] 为基础剩余段，[idealRemPct, burnableEndPct] 为欠用可抢救黄条，
+  // [burnableEndPct, actualRemPct] 为最右侧尾部必浪费红区，各段严格不重叠
   const idealRemPct = expectedRemPct;
   const safeStartPct = Math.max(0, idealRemPct - safeBandPct);
   const safeWidthPct = Math.max(0, idealRemPct - safeStartPct);
-  const baseFillEndPct = zone === 'under' ? idealRemPct : actualRemPct;
-  const baseFillStartPct = Math.min(unburnableWastePct, baseFillEndPct);
+  const unburnableWasteWidthPct = clamp(unburnableWastePct, 0, actualRemPct);
+  const burnableEndPct = Math.max(0, actualRemPct - unburnableWasteWidthPct);
+  const unburnableWasteStartPct = burnableEndPct;
+  const baseFillStartPct = 0;
+  const baseFillEndPct =
+    zone === 'under' ? Math.min(idealRemPct, burnableEndPct) : burnableEndPct;
   const baseFillWidthPct = Math.max(0, baseFillEndPct - baseFillStartPct);
-  const underSurplusStartPct = Math.max(idealRemPct, unburnableWastePct);
+  const underSurplusStartPct = idealRemPct;
   const underSurplusWidthPct =
-    zone === 'under' ? Math.max(0, actualRemPct - underSurplusStartPct) : 0;
+    zone === 'under' ? Math.max(0, burnableEndPct - idealRemPct) : 0;
   const overDeficitStartPct = actualRemPct;
   const overDeficitWidthPct =
     zone === 'over' || zone === 'depleted' ? Math.max(0, safeStartPct - actualRemPct) : 0;
@@ -228,5 +237,7 @@ export function evaluateWeeklyPacingCore(
     overDeficitWidthPct,
     maxBurnablePct,
     unburnableWastePct,
+    unburnableWasteStartPct,
+    unburnableWasteWidthPct,
   };
 }
